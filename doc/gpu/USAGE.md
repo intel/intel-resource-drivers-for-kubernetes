@@ -1,6 +1,6 @@
 ## Requirements
 
-- Kubernetes v1.36+, and  optionally [some cluster parameters](../../hack/clusterconfig.yaml) for advanced features, see [Cluster Setup](../CLUSTER_SETUP.md)
+- Kubernetes v1.37+, and  optionally [some cluster parameters](../../hack/clusterconfig.yaml) for advanced features, see [Cluster Setup](../CLUSTER_SETUP.md)
 - Container runtime needs to support CDI:
   - CRI-O v1.23.0 or newer
   - Containerd v1.7 or newer with CDI enabled
@@ -38,7 +38,7 @@ See [details](../../charts/intel-gpu-resource-driver/README.md) in the chart dir
 ```bash
 kubectl apply -k 'https://github.com/intel/intel-resource-drivers-for-kubernetes/deployments/gpu?ref=<RELEASE_VERSION>'
 ```
-Example RELEASE_VERSION: `gpu-v0.12.0`.
+Example RELEASE_VERSION: `gpu-v0.13.0`.
 
 By default, the kubelet-plugin is deployed on _all_ nodes in the cluster, as no nodeSelector is defined.
 To restrict the deployment to GPU-enabled nodes, follow these steps:
@@ -227,6 +227,10 @@ is processed by the scheduler sequentially until the currently processed request
 ### v0.12.0
 
 - `subDeviceId`, `subVendorId` DRA device attributes added, reflecting `subsystem_device` and `subsystem_vendor` from Linux kernel sysfs.
+
+### v0.13.0
+
+- `resource.kubernetes.io/numaNode` DRA device attributes added.
 
 ## Requesting resources
 
