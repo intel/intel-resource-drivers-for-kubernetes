@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/metadata"
-	drahealthv1alpha1 "k8s.io/kubelet/pkg/apis/dra-health/v1alpha1"
+	drahealth "k8s.io/kubelet/pkg/apis/dra-health/v1"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 )
@@ -21,11 +21,11 @@ import (
 // fakeHealthStream implements drahealthv1alpha1.DRAResourceHealth_NodeWatchResourcesServer
 // (grpc.ServerStreamingServer[NodeWatchResourcesResponse]) for unit tests.
 type fakeHealthStream struct {
-	sent    []*drahealthv1alpha1.NodeWatchResourcesResponse
+	sent    []*drahealth.NodeWatchResourcesResponse
 	context context.Context
 }
 
-func (f *fakeHealthStream) Send(r *drahealthv1alpha1.NodeWatchResourcesResponse) error {
+func (f *fakeHealthStream) Send(r *drahealth.NodeWatchResourcesResponse) error {
 	f.sent = append(f.sent, r)
 	return nil
 }
@@ -48,14 +48,14 @@ func newDriverForHealthTests(allocatable map[string]*device.DeviceInfo) *driver 
 			Allocatable: allocatable,
 			NodeName:    "node1",
 		},
-		healthStreams: make(map[int]chan *drahealthv1alpha1.NodeWatchResourcesResponse),
+		healthStreams: make(map[int]chan *drahealth.NodeWatchResourcesResponse),
 	}
 }
 
 func TestRegisterAndUnregisterHealthStream(t *testing.T) {
 	drv := newDriverForHealthTests(map[string]*device.DeviceInfo{})
 
-	ch := make(chan *drahealthv1alpha1.NodeWatchResourcesResponse, 1)
+	ch := make(chan *drahealth.NodeWatchResourcesResponse, 1)
 	id := drv.registerHealthStream(ch)
 	if drv.healthStreams[id] != ch {
 		t.Fatalf("expected channel to be registered under id %d", id)
@@ -75,13 +75,13 @@ func TestDeviceInfoToDeviceHealth(t *testing.T) {
 
 	cases := []struct {
 		input    map[string]string
-		expected drahealthv1alpha1.HealthStatus
+		expected drahealth.HealthStatus
 	}{
-		{map[string]string{"health1": device.HealthHealthy}, drahealthv1alpha1.HealthStatus_HEALTHY},
-		{map[string]string{"health1": device.HealthUnhealthy}, drahealthv1alpha1.HealthStatus_UNHEALTHY},
-		{map[string]string{"health1": device.HealthUnknown}, drahealthv1alpha1.HealthStatus_UNKNOWN},
-		{map[string]string{}, drahealthv1alpha1.HealthStatus_UNKNOWN},
-		{nil, drahealthv1alpha1.HealthStatus_UNKNOWN},
+		{map[string]string{"health1": device.HealthHealthy}, drahealth.HealthStatus_HEALTHY},
+		{map[string]string{"health1": device.HealthUnhealthy}, drahealth.HealthStatus_UNHEALTHY},
+		{map[string]string{"health1": device.HealthUnknown}, drahealth.HealthStatus_UNKNOWN},
+		{map[string]string{}, drahealth.HealthStatus_UNKNOWN},
+		{nil, drahealth.HealthStatus_UNKNOWN},
 	}
 
 	for _, tc := range cases {
@@ -112,10 +112,10 @@ func TestBuildHealthResponse(t *testing.T) {
 func TestBroadcastHealthUpdateWithResponse(t *testing.T) {
 	drv := newDriverForHealthTests(map[string]*device.DeviceInfo{})
 
-	ch := make(chan *drahealthv1alpha1.NodeWatchResourcesResponse, 1)
+	ch := make(chan *drahealth.NodeWatchResourcesResponse, 1)
 	drv.registerHealthStream(ch)
 
-	resp := &drahealthv1alpha1.NodeWatchResourcesResponse{}
+	resp := &drahealth.NodeWatchResourcesResponse{}
 	drv.broadcastHealthUpdateWithResponse(resp)
 
 	select {
@@ -147,7 +147,7 @@ func TestSendCurrentHealthStatus(t *testing.T) {
 // stream context is cancelled.
 func nodeWatchResourceCallerRoutine(t *testing.T, drv *driver, stream *fakeHealthStream, expectedErr string, wg *sync.WaitGroup) {
 	defer wg.Done()
-	err := drv.NodeWatchResources(&drahealthv1alpha1.NodeWatchResourcesRequest{}, stream)
+	err := drv.NodeWatchResources(&drahealth.NodeWatchResourcesRequest{}, stream)
 	if (err == nil && expectedErr != "") || (err != nil && err.Error() != expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, err)
 	}

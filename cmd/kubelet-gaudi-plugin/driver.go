@@ -240,3 +240,8 @@ func (d *driver) Shutdown(ctx context.Context) error {
 
 	return nil
 }
+
+// Stub for K8s v1.37 where this became mandatory.
+func (d *driver) WatchHealthStatus(ctx context.Context, healthStatusCh chan<- kubeletplugin.DeviceHealthReport) error {
+	return kubeletplugin.ErrHealthNotSupported
+}

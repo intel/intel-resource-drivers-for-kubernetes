@@ -182,3 +182,8 @@ func (d *driver) HandleError(ctx context.Context, err error, message string) {
 
 	runtime.HandleErrorWithContext(ctx, err, message)
 }
+
+// Stub for K8s v1.37 where this became mandatory.
+func (d *driver) WatchHealthStatus(ctx context.Context, healthStatusCh chan<- kubeletplugin.DeviceHealthReport) error {
+	return kubeletplugin.ErrHealthNotSupported
+}

@@ -14,13 +14,14 @@ import (
 	"sync"
 
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/runtime"
 	coreclientset "k8s.io/client-go/kubernetes"
-	devicemetadata "k8s.io/dynamic-resource-allocation/api/metadata/v1alpha1"
+	devicemetadata "k8s.io/dynamic-resource-allocation/api/metadata/v1beta1"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/klog/v2"
-	drahealthv1alpha1 "k8s.io/kubelet/pkg/apis/dra-health/v1alpha1"
+	drahealth "k8s.io/kubelet/pkg/apis/dra-health/v1"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/discovery"
@@ -38,13 +39,13 @@ type driver struct {
 	ignoreHealthWarning bool // true if devices with health warnings should still be considered as healthy.
 
 	// Health streaming support
-	healthStreams      map[int]chan *drahealthv1alpha1.NodeWatchResourcesResponse
+	healthStreams      map[int]chan *drahealth.NodeWatchResourcesResponse
 	healthStreamsMutex sync.RWMutex
 	healthStreamID     int
 	healthcheck        *healthcheck
 
 	// Embed unimplemented server for forward compatibility
-	drahealthv1alpha1.UnimplementedDRAResourceHealthServer
+	drahealth.UnimplementedDRAResourceHealthServer
 }
 
 func getGPUFlags(someFlags any) (*GPUFlags, error) {
@@ -74,7 +75,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 			SysfsRoot:              sysfsRoot,
 			NodeName:               config.CommonFlags.NodeName,
 		},
-		healthStreams:       make(map[int]chan *drahealthv1alpha1.NodeWatchResourcesResponse),
+		healthStreams:       make(map[int]chan *drahealth.NodeWatchResourcesResponse),
 		ignoreHealthWarning: gpuFlags.IgnoreHealthWarning,
 	}
 
@@ -109,8 +110,7 @@ PluginDataDirectoryPath: %v`,
 		kubeletplugin.DriverName(device.DriverName),
 		kubeletplugin.RegistrarDirectoryPath(config.CommonFlags.KubeletPluginsRegistryDir),
 		kubeletplugin.PluginDataDirectoryPath(config.CommonFlags.KubeletPluginDir),
-		kubeletplugin.EnableDeviceMetadata(true),
-		kubeletplugin.MetadataVersions(devicemetadata.SchemeGroupVersion),
+		kubeletplugin.EnableDeviceMetadata(true, []schema.GroupVersion{devicemetadata.SchemeGroupVersion}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start kubelet-plugin: %v", err)
@@ -250,4 +250,9 @@ func (d *driver) HandleError(ctx context.Context, err error, message string) {
 	}
 
 	runtime.HandleErrorWithContext(ctx, err, message)
+}
+
+// Stub for K8s v1.37 where this became mandatory.
+func (d *driver) WatchHealthStatus(ctx context.Context, healthStatusCh chan<- kubeletplugin.DeviceHealthReport) error {
+	return kubeletplugin.ErrHealthNotSupported
 }
