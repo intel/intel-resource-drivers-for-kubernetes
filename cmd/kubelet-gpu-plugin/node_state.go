@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -32,6 +33,10 @@ import (
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/discovery"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/vfio"
 )
+
+// firmwareAttributePrefix is prepended to the firmware name to get the name of
+// the Device.DeviceAttribute announcing the firmware version, e.g. firmware_gfx_data.
+const firmwareAttributePrefix = "firmware_"
 
 type nodeState struct {
 	sync.Mutex
@@ -104,6 +109,39 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoots []stri
 	return &state, nil
 }
 
+// addFirmwareAttributes adds one 'firmware_<name>' Device.DeviceAttribute per known
+// firmware of the device, with firmware version as the attribute value. Firmware
+// entries that cannot be represented as a valid device attribute, or that do not fit
+// into the per device attributes limit, are skipped.
+func addFirmwareAttributes(newDevice *resourcev1.Device, gpu *device.DeviceInfo) {
+	for _, firmwareName := range slices.Sorted(maps.Keys(gpu.Firmware)) {
+		version := gpu.Firmware[firmwareName]
+		attributeName := firmwareAttributePrefix + firmwareName
+
+		if errs := validation.IsCIdentifier(attributeName); len(errs) > 0 {
+			klog.Errorf("Cannot publish firmware %v of device %v: %q is not a valid attribute name: %v", firmwareName, gpu.UID, attributeName, errs)
+			continue
+		}
+
+		if len(attributeName) > resourcev1.DeviceMaxIDLength {
+			klog.Errorf("Cannot publish firmware %v of device %v: attribute name %q is longer than %v characters", firmwareName, gpu.UID, attributeName, resourcev1.DeviceMaxIDLength)
+			continue
+		}
+
+		if len(version) > resourcev1.DeviceAttributeMaxValueLength {
+			klog.Errorf("Cannot publish firmware %v of device %v: version %q is longer than %v characters", firmwareName, gpu.UID, version, resourcev1.DeviceAttributeMaxValueLength)
+			continue
+		}
+
+		if len(newDevice.Attributes)+len(newDevice.Capacity) >= resourcev1.ResourceSliceMaxAttributesAndCapacitiesPerDevice {
+			klog.Errorf("Cannot publish firmware %v of device %v: limit of %v attributes and capacities per device is reached", firmwareName, gpu.UID, resourcev1.ResourceSliceMaxAttributesAndCapacitiesPerDevice)
+			return
+		}
+
+		newDevice.Attributes[resourcev1.QualifiedName(attributeName)] = resourcev1.DeviceAttribute{StringValue: &version}
+	}
+}
+
 // GetResources returns resourceslice.DriverResources based on the current node state.
 func (s *nodeState) GetResources() resourceslice.DriverResources {
 	s.Lock()
@@ -173,6 +211,8 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 				}
 			}
 		}
+
+		addFirmwareAttributes(&newDevice, gpu)
 
 		// One DeviceTaint per unhealthy HealthStatus entry.
 		// driver-managed UnhealthyTypes get the "health-" prefix.

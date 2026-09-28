@@ -89,6 +89,7 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 		ignoreHealthWarning bool
 		expectedHealth      string
 		expectedUpdate      bool // if true, the update changes the device and is published
+		expectedFirmwares   map[string]string
 		missingDevice       bool // if true, the device should not be in allocatable
 	}{
 		{
@@ -115,6 +116,11 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 						{Name: "temperature.memory.memory", Severity: xpumapi.SeverityLevel_SEVERITY_LEVEL_OK, Reason: "ok"},
 					},
 				},
+			},
+			expectedFirmwares: map[string]string{
+				"gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+				"fantable": "0.0.0.0",
+				"vrconfig": "0.0.0.0",
 			},
 			ignoreHealthWarning: false,
 			expectedHealth:      "Healthy",
@@ -153,6 +159,11 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			ignoreHealthWarning: false,
 			expectedHealth:      "Healthy",
 			expectedUpdate:      true,
+			expectedFirmwares: map[string]string{
+				"gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+				"fantable": "0.0.0.0",
+				"vrconfig": "0.0.0.0",
+			},
 		},
 		{
 			name: "Repeated full device update with healthy status, no changes",
@@ -187,6 +198,11 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			ignoreHealthWarning: false,
 			expectedHealth:      "Healthy",
 			expectedUpdate:      false,
+			expectedFirmwares: map[string]string{
+				"gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+				"fantable": "0.0.0.0",
+				"vrconfig": "0.0.0.0",
+			},
 		},
 		{
 			name: "One device full update with unhealthy status",
@@ -221,6 +237,11 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			ignoreHealthWarning: false,
 			expectedHealth:      "Unhealthy",
 			expectedUpdate:      true,
+			expectedFirmwares: map[string]string{
+				"gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+				"fantable": "0.0.0.0",
+				"vrconfig": "0.0.0.0",
+			},
 		},
 		{
 			// TODO: implement rediscovery. For now this just triggers error log message from the driver.
@@ -285,6 +306,9 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			if updatedDev.MemoryMiB != expectedMemoryMiB {
 				t.Errorf("expected MemoryMiB %d, got %d", expectedMemoryMiB, updatedDev.MemoryMiB)
 			}
+			if !reflect.DeepEqual(updatedDev.Firmware, tt.expectedFirmwares) {
+				t.Errorf("expected firmwares %v, got %v", tt.expectedFirmwares, updatedDev.Firmware)
+			}
 		})
 	}
 }
@@ -329,6 +353,46 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					Model:      "0x56c0",
 					ModelName:  "Intel Arc A770",
 					MemoryMiB:  16384,
+					Firmware:   map[string]string{},
+					HealthStatus: map[string]string{
+						"CoreThermal": "Healthy",
+					},
+				},
+			},
+		},
+		{
+			name: "Device firmware versions are URL-decoded",
+			xpumDevices: []*xpumapi.DeviceHealth{
+				{
+					Info: &xpumapi.DeviceInformation{
+						Pci: &xpumapi.PciInfo{
+							Bdf:      "0000:00:02.0",
+							DeviceId: "56c0",
+						},
+						Model: "Intel Arc A770",
+						Firmwares: []*xpumapi.FirmwareInfo{
+							{Name: "gfx_data", Version: "Major+%3A+203%2C+OEM+Manufacturing+Data+%3A+5%2C+Major+VCN+%3A+0"},
+							{Name: "fantable", Version: "0.0.0.0"},
+							{Name: "gfx", Version: "not+decodable+%ZZ"},
+						},
+					},
+					Health: []*xpumapi.HealthStatus{
+						{Name: "CoreThermal", Severity: xpumapi.SeverityLevel_SEVERITY_LEVEL_OK},
+					},
+				},
+			},
+			ignoreWarning: true,
+			expectDevices: gpudevice.DevicesInfo{
+				"0000-00-02-0-0x56c0": &gpudevice.DeviceInfo{
+					UID:        "0000-00-02-0-0x56c0",
+					PCIAddress: "0000:00:02.0",
+					Model:      "0x56c0",
+					ModelName:  "Intel Arc A770",
+					Firmware: map[string]string{
+						"gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+						"fantable": "0.0.0.0",
+						"gfx":      "not decodable %ZZ",
+					},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Healthy",
 					},
@@ -358,6 +422,7 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					PCIAddress: "0000:00:02.0",
 					Model:      "0x56c0",
 					ModelName:  "Intel Arc A770",
+					Firmware:   map[string]string{},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Unhealthy",
 					},
@@ -387,6 +452,7 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					PCIAddress: "0000:00:02.0",
 					Model:      "0x56c0",
 					ModelName:  "Intel Arc A770",
+					Firmware:   map[string]string{},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Healthy",
 					},
@@ -416,6 +482,7 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					PCIAddress: "0000:00:02.0",
 					Model:      "0x56c0",
 					ModelName:  "Intel Arc A770",
+					Firmware:   map[string]string{},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Unhealthy",
 					},
@@ -447,6 +514,7 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					PCIAddress: "0000:00:02.0",
 					Model:      "0x56c0",
 					ModelName:  "Intel Arc A770",
+					Firmware:   map[string]string{},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Healthy",
 						"Memory":      "Healthy",
@@ -494,6 +562,7 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					PCIAddress: "0000:03:00.0",
 					Model:      "0x56c0",
 					ModelName:  "Intel Arc A770",
+					Firmware:   map[string]string{},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Healthy",
 						"Memory":      "Healthy",
@@ -505,6 +574,7 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 					PCIAddress: "0000:05:00.0",
 					Model:      "0x56c1",
 					ModelName:  "Intel Arc A750",
+					Firmware:   map[string]string{},
 					HealthStatus: map[string]string{
 						"CoreThermal": "Healthy",
 						"Memory":      "Healthy",

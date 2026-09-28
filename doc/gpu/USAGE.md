@@ -231,6 +231,7 @@ is processed by the scheduler sequentially until the currently processed request
 ### v0.13.0
 
 - `resource.kubernetes.io/numaNode` DRA device attributes added.
+- `firmware_<name>` DRA device attributes added, one per firmware reported by xpumd.
 
 ## Requesting resources
 

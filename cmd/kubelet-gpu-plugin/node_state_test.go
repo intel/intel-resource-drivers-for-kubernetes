@@ -203,6 +203,63 @@ func TestGetResourcesTaintsSurvivabilityMode(t *testing.T) {
 	}
 }
 
+func TestGetResourcesFirmwareAttributes(t *testing.T) {
+	state := &nodeState{
+		Allocatable: map[string]*device.DeviceInfo{
+			"gpu-firmwares": {
+				UID:           "gpu-firmwares",
+				PCIAddress:    "0000:00:01.0",
+				Driver:        "xe",
+				CurrentDriver: "xe",
+				Firmware: map[string]string{
+					"gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+					"fantable": "0.0.0.0",
+					// Skipped: not a valid C identifier.
+					"gfx.data": "1.2.3",
+					// Skipped: attribute name longer than resourcev1.DeviceMaxIDLength.
+					"gfx_data_of_the_second_subdevice": "1.2.3",
+					// Skipped: version longer than resourcev1.DeviceAttributeMaxValueLength.
+					"amc": strings.Repeat("1", resourcev1.DeviceAttributeMaxValueLength+1),
+				},
+			},
+		},
+		NodeName:      "test-node",
+		ManageBinding: true,
+	}
+
+	devices := state.GetResources().Pools["test-node"].Slices[0].Devices
+	if len(devices) != 1 {
+		t.Fatalf("expected 1 device, got %d", len(devices))
+	}
+
+	expectedAttributes := map[resourcev1.QualifiedName]string{
+		"firmware_gfx_data": "Major : 203, OEM Manufacturing Data : 5, Major VCN : 0",
+		"firmware_fantable": "0.0.0.0",
+	}
+
+	for attributeName, attribute := range devices[0].Attributes {
+		if !strings.HasPrefix(string(attributeName), firmwareAttributePrefix) {
+			continue
+		}
+
+		expectedValue, expected := expectedAttributes[attributeName]
+		if !expected {
+			t.Errorf("unexpected firmware attribute %v: %v", attributeName, attribute)
+			continue
+		}
+
+		if attribute.StringValue == nil || *attribute.StringValue != expectedValue {
+			t.Errorf("unexpected value of firmware attribute %v: %v, expected %v", attributeName, attribute.StringValue, expectedValue)
+		}
+
+		delete(expectedAttributes, attributeName)
+	}
+
+	if len(expectedAttributes) != 0 {
+		t.Errorf("missing firmware attributes: %v", expectedAttributes)
+	}
+}
+
 func TestDeviceCDINames(t *testing.T) {
 	testcases := []struct {
 		name        string
