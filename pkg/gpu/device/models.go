@@ -134,6 +134,11 @@ var ModelDetails = map[string]map[string]string{
 		"family": "CRI",
 		"driver": "xe",
 	},
+	"0x6751": {
+		"model":  "CRI",
+		"family": "CRI",
+		"driver": "xe",
+	},
 	/* end of temporary CRI models */
 	"0xa7a0": {
 		"model":  "Raptor Lake-P",
