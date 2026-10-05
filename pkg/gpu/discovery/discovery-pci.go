@@ -112,18 +112,16 @@ func DiscoverPCIDevice(deviceSysfsDir, sysfsRoot string) (*device.DeviceInfo, er
 		newDeviceInfo.RenderDName = renderDName
 		newDeviceInfo.MEIName = mei.DiscoverMEIDeviceForGPU(deviceSysfsDir, deviceSysfsDir)
 	case newDeviceInfo.IsVFIOBound():
+		// Discover iommufd-based VFIO device.
 		vfioDevice, err := GetVFIODevice(devicePCIAddress)
 		if err != nil {
-			// TODO: try reverting driver change
-			// TODO: taint device to notify cluster admin about driver change failure.
-			return nil, fmt.Errorf("failed to get VFIO device for PCI address %v: %v", devicePCIAddress, err)
+			return nil, fmt.Errorf("failed to get IOMMU VFIO device for PCI address %v: %v", devicePCIAddress, err)
 		}
 		newDeviceInfo.VFIODevice = vfioDevice
 
+		// Discover the IOMMU group for the VFIO device.
 		iommuGroup, err := GetIOMMUGroup(devicePCIAddress)
 		if err != nil {
-			// TODO: try reverting driver change
-			// TODO: taint device to notify cluster admin about driver change failure.
 			return nil, fmt.Errorf("failed to get IOMMU group for device %v: %v", devicePCIAddress, err)
 		}
 		newDeviceInfo.IOMMUGroup = iommuGroup

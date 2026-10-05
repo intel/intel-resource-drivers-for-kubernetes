@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	containerDevdriPath  = "/dev/dri"
-	containerDevPath     = "/dev"
-	containerDevVFIOPath = "/dev/vfio"
+	containerDevdriPath         = "/dev/dri"
+	containerDevPath            = "/dev"
+	containerDevVFIOPath        = "/dev/vfio"
+	containerDevVFIODevicesPath = "/dev/vfio/devices"
 )
 
 func getGPUSpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
@@ -189,10 +190,48 @@ func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Devi
 }
 
 func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
-	devVFIOPath := path.Join(helpers.GetDevfsRoot(device.DevfsVFIOPath), device.DevfsVFIOPath)
-
 	cdiDevice.ContainerEdits = specs.ContainerEdits{
-		DeviceNodes: []*specs.DeviceNode{
+		Env: []string{
+			fmt.Sprintf("PCIDEVICE_%s=%s", newDevice.UID, newDevice.PCIAddress),
+		},
+	}
+
+	iommufdDeviceNodes(newDevice, cdiDevice)
+	iommuLegacyDeviceNodes(newDevice, cdiDevice)
+}
+
+func iommufdDeviceNodes(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
+	// No iommufd available.
+	if newDevice.VFIODevice == "" {
+		return
+	}
+
+	devfsRoot := helpers.GetDevfsRoot(device.DevfsVFIOPath)
+	devVFIOPath := path.Join(devfsRoot, device.DevfsVFIODevicesPath)
+	cdiDevice.ContainerEdits.DeviceNodes = append(
+		cdiDevice.ContainerEdits.DeviceNodes, []*specs.DeviceNode{
+			{
+				Path:     path.Join(containerDevVFIODevicesPath, newDevice.VFIODevice),
+				HostPath: path.Join(devVFIOPath, newDevice.VFIODevice),
+				Type:     "c",
+			},
+			{
+				Path:     path.Join(containerDevPath, device.DevfsIOMMUPath),
+				HostPath: path.Join(devfsRoot, device.DevfsIOMMUPath),
+				Type:     "c",
+			},
+		}...)
+}
+
+func iommuLegacyDeviceNodes(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
+	// No legacy VFIO available?
+	if newDevice.IOMMUGroup == "" {
+		return
+	}
+
+	devVFIOPath := path.Join(helpers.GetDevfsRoot(device.DevfsVFIOPath), device.DevfsVFIOPath)
+	cdiDevice.ContainerEdits.DeviceNodes = append(
+		cdiDevice.ContainerEdits.DeviceNodes, []*specs.DeviceNode{
 			{
 				Path:     path.Join(containerDevVFIOPath, newDevice.IOMMUGroup),
 				HostPath: path.Join(devVFIOPath, newDevice.IOMMUGroup),
@@ -203,13 +242,7 @@ func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
 				HostPath: path.Join(devVFIOPath, "vfio"),
 				Type:     "c",
 			},
-			{
-				Path:     path.Join(containerDevVFIOPath, "devices", newDevice.VFIODevice),
-				HostPath: path.Join(devVFIOPath, "devices", newDevice.VFIODevice),
-				Type:     "c",
-			},
-		},
-	}
+		}...)
 }
 
 func addDRMEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
@@ -242,6 +275,7 @@ func addDRMEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
 
 // Add GPU specific by-path mounts to the spec.
 func addBypathMounts(info *device.DeviceInfo, spec *specs.Device, dridevPath string) {
+
 	containerBypathPath := filepath.Join(containerDevdriPath, "by-path")
 	bypathPath := filepath.Join(dridevPath, "by-path")
 

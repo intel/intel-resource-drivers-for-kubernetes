@@ -433,6 +433,7 @@ func fakeGpuVFIODevices(devfsRoot, deviceName, iommuGroupName string, real bool)
 		path.Join(devfsRoot, "vfio", iommuGroupName),
 		path.Join(devfsRoot, "vfio/vfio"),
 		path.Join(devfsRoot, "vfio/devices", deviceName),
+		path.Join(devfsRoot, "iommu"),
 	}
 
 	for _, device := range devices {

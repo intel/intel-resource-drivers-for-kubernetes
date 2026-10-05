@@ -609,12 +609,14 @@ func (s *nodeState) prepareVFIODevice(allocatableDevice *device.DeviceInfo) (boo
 	delete(allocatableDevice.HealthStatus, device.DriverChangeFailed)
 	needToPublishSlice = true
 
+	// Discover iommufd-based VFIO device.
 	vfioDevice, err := discovery.GetVFIODevice(allocatableDevice.PCIAddress)
 	if err != nil {
 		return needToPublishSlice, fmt.Errorf("failed to get VFIO device for PCI address %v: %v", allocatableDevice.PCIAddress, err)
 	}
 	allocatableDevice.VFIODevice = vfioDevice
 
+	// Discover the IOMMU group for the VFIO device.
 	iommuGroup, err := discovery.GetIOMMUGroup(allocatableDevice.PCIAddress)
 	if err != nil {
 		return needToPublishSlice, fmt.Errorf("failed to get IOMMU group for device %v: %v", allocatableDevice.PCIAddress, err)

@@ -513,7 +513,7 @@ func TestUpdateGPUDevices(t *testing.T) {
 				},
 			},
 			detectedDevices: []*device.DeviceInfo{
-				{UID: "gpu2", VFIODevice: "vfio0", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci"},
+				{UID: "gpu2", VFIODevice: "vfio0", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci", PCIAddress: "addr0"},
 			},
 			expectedError: false,
 			expectedGPUDevices: []specs.Device{
@@ -530,9 +530,13 @@ func TestUpdateGPUDevices(t *testing.T) {
 					Name: "gpu2",
 					ContainerEdits: specs.ContainerEdits{
 						DeviceNodes: []*specs.DeviceNode{
+							{Path: "/dev/vfio/devices/vfio0", HostPath: "/dev/vfio/devices/vfio0", Type: "c"},
+							{Path: "/dev/iommu", HostPath: "/dev/iommu", Type: "c"},
 							{Path: "/dev/vfio/15", HostPath: "/dev/vfio/15", Type: "c"},
 							{Path: "/dev/vfio/vfio", HostPath: "/dev/vfio/vfio", Type: "c"},
-							{Path: "/dev/vfio/devices/vfio0", HostPath: "/dev/vfio/devices/vfio0", Type: "c"},
+						},
+						Env: []string{
+							"PCIDEVICE_gpu2=addr0",
 						},
 					},
 				},
@@ -590,7 +594,7 @@ func TestUpdateGPUDevices(t *testing.T) {
 				},
 			},
 			detectedDevices: []*device.DeviceInfo{
-				{UID: "gpu1", VFIODevice: "vfio0", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci"},
+				{UID: "gpu1", VFIODevice: "vfio0", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci", PCIAddress: "addr1"},
 			},
 			expectedError: false,
 			expectedGPUDevices: []specs.Device{
@@ -598,9 +602,13 @@ func TestUpdateGPUDevices(t *testing.T) {
 					Name: "gpu1",
 					ContainerEdits: specs.ContainerEdits{
 						DeviceNodes: []*specs.DeviceNode{
+							{Path: "/dev/vfio/devices/vfio0", HostPath: "/dev/vfio/devices/vfio0", Type: "c"},
+							{Path: "/dev/iommu", HostPath: "/dev/iommu", Type: "c"},
 							{Path: "/dev/vfio/15", HostPath: "/dev/vfio/15", Type: "c"},
 							{Path: "/dev/vfio/vfio", HostPath: "/dev/vfio/vfio", Type: "c"},
-							{Path: "/dev/vfio/devices/vfio0", HostPath: "/dev/vfio/devices/vfio0", Type: "c"},
+						},
+						Env: []string{
+							"PCIDEVICE_gpu1=addr1",
 						},
 					},
 				},
@@ -727,9 +735,9 @@ func TestUpdateGPUDevices(t *testing.T) {
 				actualCDIDevices = append(actualCDIDevices, gpuSpec.Devices...)
 			}
 
-			actualJSON, _ := json.MarshalIndent(actualCDIDevices, "", "\t")
-			expectedJSON, _ := json.MarshalIndent(tt.expectedGPUDevices, "", "\t")
 			if !reflect.DeepEqual(actualCDIDevices, tt.expectedGPUDevices) {
+				actualJSON, _ := json.MarshalIndent(actualCDIDevices, "", "\t")
+				expectedJSON, _ := json.MarshalIndent(tt.expectedGPUDevices, "", "\t")
 				t.Errorf("expected GPU CDI devices %v, got %v", string(expectedJSON), string(actualJSON))
 			}
 
@@ -739,9 +747,9 @@ func TestUpdateGPUDevices(t *testing.T) {
 				actualCDIMEIDevices = append(actualCDIMEIDevices, meiSpec.Devices...)
 			}
 
-			actualMEIJSON, _ := json.MarshalIndent(actualCDIMEIDevices, "", "\t")
-			expectedMEIJSON, _ := json.MarshalIndent(tt.expectedMEIDevices, "", "\t")
 			if !reflect.DeepEqual(actualCDIMEIDevices, tt.expectedMEIDevices) {
+				actualMEIJSON, _ := json.MarshalIndent(actualCDIMEIDevices, "", "\t")
+				expectedMEIJSON, _ := json.MarshalIndent(tt.expectedMEIDevices, "", "\t")
 				t.Errorf("expected MEI CDI devices %v, got %v", string(expectedMEIJSON), string(actualMEIJSON))
 			}
 		})

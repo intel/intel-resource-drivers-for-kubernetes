@@ -37,9 +37,11 @@ const (
 	SysfsXeVFIODriverName      = "xe-vfio-pci"
 	SysfsDRMpath               = "class/drm/"
 	SysfsMEIpath               = "class/mei/"
+	SysfsIOMMUpath             = "class/iommu/"
 	SysfsSurvivabilityModeFile = "survivability_mode"
 	DevfsVFIOPath              = "vfio"
 	DevfsVFIODevicesPath       = "vfio/devices"
+	DevfsIOMMUPath             = "iommu"
 
 	CDIVendor   = "intel.com"
 	CDIGPUClass = "gpu"
