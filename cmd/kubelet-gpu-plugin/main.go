@@ -23,6 +23,7 @@ const (
 	IgnoreHealthWarningFlagDefault = true
 	HealthcheckPortDefault         = 51516
 	DefaultManageBinding           = true
+	DefaultSkipVFIOLegacy          = false
 )
 
 type GPUFlags struct {
@@ -32,6 +33,7 @@ type GPUFlags struct {
 	HealthcheckPort     int
 	XPUMDSocketFilePath string
 	ManageBinding       bool
+	SkipVFIOLegacy      bool
 }
 
 func main() {
@@ -85,6 +87,13 @@ func main() {
 			Value:       DefaultManageBinding,
 			Destination: &gpuFlags.ManageBinding,
 			EnvVars:     []string{"MANAGE_BINDING"},
+		},
+		&cli.BoolFlag{
+			Name:        "skip-vfio-legacy",
+			Usage:       "Do not add legacy VFIO (IOMMU group) device nodes to CDI specs of VFIO-bound GPUs.",
+			Value:       DefaultSkipVFIOLegacy,
+			Destination: &gpuFlags.SkipVFIOLegacy,
+			EnvVars:     []string{"SKIP_VFIO_LEGACY"},
 		},
 	}
 

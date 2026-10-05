@@ -43,9 +43,10 @@ type nodeState struct {
 	NodeName               string
 	SysfsRoot              string
 	ManageBinding          bool
+	SkipVFIOLegacy         bool
 }
 
-func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string, preparedClaimFilePath string, sysfsRoot string, nodeName string, manageBinding bool) (*nodeState, error) {
+func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string, preparedClaimFilePath string, sysfsRoot string, nodeName string, manageBinding bool, skipVFIOLegacy bool) (*nodeState, error) {
 	for ddev := range detectedDevices {
 		klog.V(3).Infof("new device: %+v", ddev)
 	}
@@ -57,7 +58,7 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string,
 
 	cdiCache := cdiapi.GetDefaultCache()
 
-	if err := cdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices); err != nil {
+	if err := cdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices, skipVFIOLegacy); err != nil {
 		return nil, fmt.Errorf("unable to add detected devices to CDI registry: %v", err)
 	}
 
@@ -84,6 +85,7 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string,
 		SysfsRoot:              sysfsRoot,
 		NodeName:               nodeName,
 		ManageBinding:          manageBinding,
+		SkipVFIOLegacy:         skipVFIOLegacy,
 	}
 
 	allocatableDevices, ok := state.Allocatable.(map[string]*device.DeviceInfo)
@@ -463,7 +465,7 @@ func (s *nodeState) RefreshDeviceOnDriverEvent(pciAddress, expectedDriver string
 	}
 
 	if needToUpdateCDI {
-		if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{discoveredDeviceInfo}); err != nil {
+		if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{discoveredDeviceInfo}, s.SkipVFIOLegacy); err != nil {
 			return needToPublish, fmt.Errorf("failed to add detected devices to CDI registry: %v", err)
 		}
 	}
@@ -624,7 +626,7 @@ func (s *nodeState) prepareVFIODevice(allocatableDevice *device.DeviceInfo) (boo
 	allocatableDevice.IOMMUGroup = iommuGroup
 
 	// Save new CDI device
-	if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}); err != nil {
+	if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}, s.SkipVFIOLegacy); err != nil {
 		return needToPublishSlice, fmt.Errorf("failed to add device %v to CDI registry: %v", allocatableDevice.PCIAddress, err)
 	}
 
@@ -696,7 +698,7 @@ func (s *nodeState) prepareDRMDevice(allocatableDevice *device.DeviceInfo) (need
 	allocatableDevice.MEIName = discoveredDeviceInfo.MEIName
 
 	// Save new CDI device
-	if unwrappedErr := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}); unwrappedErr != nil {
+	if unwrappedErr := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}, s.SkipVFIOLegacy); unwrappedErr != nil {
 		err = fmt.Errorf("failed to add device %v to CDI registry: %v", allocatableDevice.PCIAddress, unwrappedErr)
 		return
 	}

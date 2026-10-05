@@ -47,11 +47,11 @@ func main() {
 }
 
 // handleDevices handles the devices based on the provided arguments.
-func handleDevices(args []string, cdiCache *cdiapi.Cache, namingStyle string, dryRun bool) error {
+func handleDevices(args []string, cdiCache *cdiapi.Cache, namingStyle string, dryRun bool, skipVFIOLegacy bool) error {
 	for _, argx := range args {
 		switch strings.ToLower(argx) {
 		case "gpu":
-			if err := handleGPUDevices(cdiCache, namingStyle, dryRun); err != nil {
+			if err := handleGPUDevices(cdiCache, namingStyle, dryRun, skipVFIOLegacy); err != nil {
 				return err
 			}
 		case "gaudi":
@@ -85,8 +85,9 @@ func cobraRunFunc(cmd *cobra.Command, args []string) error {
 	}
 
 	dryRun := cmd.Flag("dry-run").Value.String() == "true"
+	skipVFIOLegacy := cmd.Flag("skip-vfio-legacy").Value.String() == "true"
 
-	if err := handleDevices(args, cdiCache, namingStyle, dryRun); err != nil {
+	if err := handleDevices(args, cdiCache, namingStyle, dryRun, skipVFIOLegacy); err != nil {
 		return err
 	}
 
@@ -113,7 +114,7 @@ func cobraRunFunc(cmd *cobra.Command, args []string) error {
 
 func newCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "intel-cdi-specs-generator [--cdi-dir=<cdi directory>] [--naming=<style>] <gpu | gaudi | npu>",
+		Use:   "intel-cdi-specs-generator [--cdi-dir=<cdi directory>] [--naming=<style>] [--skip-vfio-legacy] <gpu | gaudi | npu>",
 		Short: "Intel CDI Spec Generator",
 		Long:  "Intel CDI Specs Generator detects supported accelerators and creates CDI specs for them.",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -138,12 +139,13 @@ func newCommand() *cobra.Command {
 	cmd.Flags().String("cdi-dir", "/etc/cdi", "CDI spec directory")
 	cmd.Flags().String("naming", "classic", "Naming of CDI devices. Options: classic, machine")
 	cmd.Flags().BoolP("dry-run", "n", false, "Dry-run, do not create CDI manifests")
+	cmd.Flags().Bool("skip-vfio-legacy", false, "Do not add legacy VFIO (IOMMU group) device nodes to CDI specs of VFIO-bound GPUs")
 	cmd.SetVersionTemplate("Intel CDI Specs Generator Version: {{.Version}}\n")
 
 	return cmd
 }
 
-func handleGPUDevices(cdiCache *cdiapi.Cache, namingStyle string, dryRun bool) error {
+func handleGPUDevices(cdiCache *cdiapi.Cache, namingStyle string, dryRun bool, skipVFIOLegacy bool) error {
 	sysfsDir := helpers.GetSysfsRoot(gpuDevice.SysfsDRMpath)
 	fmt.Println("Scanning for GPUs")
 
@@ -162,7 +164,7 @@ func handleGPUDevices(cdiCache *cdiapi.Cache, namingStyle string, dryRun bool) e
 		return nil
 	}
 
-	if err := gpuCdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices); err != nil {
+	if err := gpuCdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices, skipVFIOLegacy); err != nil {
 		fmt.Printf("unable to add detected devices to CDI registry: %v", err)
 		return err
 	}

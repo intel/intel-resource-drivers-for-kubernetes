@@ -418,7 +418,7 @@ func TestValidatePreparedClaim(t *testing.T) {
 		t.Fatalf("failed to create CDI cache: %v", err)
 	}
 
-	if err := cdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, device.DevicesInfo{gpuUID: detectedDevice}); err != nil {
+	if err := cdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, device.DevicesInfo{gpuUID: detectedDevice}, false); err != nil {
 		t.Fatalf("failed to add detected devices to CDI registry: %v", err)
 	}
 	plugintesthelpers.CDICacheDelay()

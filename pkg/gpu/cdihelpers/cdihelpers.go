@@ -47,7 +47,7 @@ func getMEISpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
 	return meiSpecs
 }
 
-func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) error {
+func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo, skipVFIOLegacy bool) error {
 	for _, spec := range getGPUSpecs(cdiCache) {
 		if err := cdiCache.RemoveSpec(filepath.Base(spec.GetPath())); err != nil {
 			return fmt.Errorf("failed to remove old GPU CDI spec %v: %v", spec, err)
@@ -56,7 +56,7 @@ func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) erro
 
 	klog.V(5).Infof("Adding %v GPU devices to new spec", len(devices))
 	gpuSpec := &specs.Spec{Kind: device.CDIKind}
-	addGPUDevicesToGPUSpec(devices, gpuSpec)
+	addGPUDevicesToGPUSpec(devices, gpuSpec, skipVFIOLegacy)
 
 	if err := writeSpecSpec(cdiCache, gpuSpec, ""); err != nil {
 		return fmt.Errorf("failed adding devices to new GPU CDI spec: %v", err)
@@ -84,8 +84,10 @@ func replaceMEICDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) erro
 }
 
 // AddDetectedDevicesToCDIRegistry adds detected devices into cdi registry after deleting old specs.
-func AddDetectedDevicesToCDIRegistry(cdiCache *cdiapi.Cache, detectedDevices device.DevicesInfo) error {
-	if err := replaceGPUCDISpecs(cdiCache, detectedDevices); err != nil {
+// When skipVFIOLegacy is true, legacy VFIO device nodes are not added to the CDI specs of
+// VFIO-bound devices.
+func AddDetectedDevicesToCDIRegistry(cdiCache *cdiapi.Cache, detectedDevices device.DevicesInfo, skipVFIOLegacy bool) error {
+	if err := replaceGPUCDISpecs(cdiCache, detectedDevices, skipVFIOLegacy); err != nil {
 		return err
 	}
 
@@ -153,7 +155,7 @@ func addMEIDevicesToMEISpec(devices device.DevicesInfo, spec *specs.Spec) {
 	}
 }
 
-func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec) {
+func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec, skipVFIOLegacy bool) {
 	for _, newDevice := range devices {
 		// A device in survivability mode has no DRM devices, only the MEI device that is used for
 		// firmware reflashing, and MEI devices have their own CDI spec.
@@ -165,7 +167,7 @@ func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec) {
 		newCDIDevice := specs.Device{
 			Name: newDevice.UID,
 		}
-		addDeviceContainerEdits(newDevice, &newCDIDevice)
+		addDeviceContainerEdits(newDevice, &newCDIDevice, skipVFIOLegacy)
 
 		// CDI spec validation rejects devices without container edits, and such a device could not
 		// be used for anything anyway.
@@ -178,10 +180,10 @@ func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec) {
 	}
 }
 
-func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Device) {
+func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Device, skipVFIOLegacy bool) {
 	if newdevice.IsVFIOBound() {
 		klog.V(5).Infof("Adding VFIO edits for device %v", newdevice.UID)
-		addVFIOEdits(newdevice, cdiDevice)
+		addVFIOEdits(newdevice, cdiDevice, skipVFIOLegacy)
 	}
 	if newdevice.IsDRMBound() {
 		klog.V(5).Infof("Adding DRM edits for device %v", newdevice.UID)
@@ -189,7 +191,7 @@ func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Devi
 	}
 }
 
-func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
+func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device, skipVFIOLegacy bool) {
 	cdiDevice.ContainerEdits = specs.ContainerEdits{
 		Env: []string{
 			fmt.Sprintf("PCIDEVICE_%s=%s", newDevice.UID, newDevice.PCIAddress),
@@ -197,7 +199,9 @@ func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
 	}
 
 	iommufdDeviceNodes(newDevice, cdiDevice)
-	iommuLegacyDeviceNodes(newDevice, cdiDevice)
+	if !skipVFIOLegacy {
+		iommuLegacyDeviceNodes(newDevice, cdiDevice)
+	}
 }
 
 func iommufdDeviceNodes(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
@@ -301,8 +305,9 @@ func addBypathMounts(info *device.DeviceInfo, spec *specs.Device, dridevPath str
 
 // UpdateGPUDevices removes existing entries from CDI registry and adds new entries based
 // on up supplied DevicesInfo. It is called from udev monitoring when GPU is bound to the
-// driver, not during startup discovery.
-func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceInfo) error {
+// driver, not during startup discovery. When skipVFIOLegacy is true, legacy VFIO device nodes are
+// not added to the CDI specs of VFIO-bound devices.
+func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceInfo, skipVFIOLegacy bool) error {
 	devicesToRemove := []string{}
 	for _, deviceToUpdate := range devicesToUpdate {
 		devicesToRemove = append(devicesToRemove, deviceToUpdate.UID)
@@ -315,7 +320,7 @@ func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceIn
 			klog.V(5).Infof("Device %v is not bound to any no driver, skipping CDI creation", deviceToAdd.UID)
 			continue
 		}
-		if err := addGPUDevice(cdiCache, deviceToAdd); err != nil {
+		if err := addGPUDevice(cdiCache, deviceToAdd, skipVFIOLegacy); err != nil {
 			return fmt.Errorf("failed to add updated GPU device to CDI spec: %v", err)
 		}
 		if err := addMEIDevice(cdiCache, deviceToAdd); err != nil {
@@ -327,7 +332,7 @@ func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceIn
 }
 
 // addGPUDevice adds a new GPU device entry into cdi registry.
-func addGPUDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
+func addGPUDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo, skipVFIOLegacy bool) error {
 	gpuSpecs := getGPUSpecs(cdiCache)
 	var gpuSpec *specs.Spec
 	var name string
@@ -338,7 +343,7 @@ func addGPUDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
 		name = filepath.Base(gpuSpecs[0].GetPath())
 	}
 
-	addGPUDevicesToGPUSpec(device.DevicesInfo{newDevice.UID: newDevice}, gpuSpec)
+	addGPUDevicesToGPUSpec(device.DevicesInfo{newDevice.UID: newDevice}, gpuSpec, skipVFIOLegacy)
 
 	if err := writeSpecSpec(cdiCache, gpuSpec, name); err != nil {
 		return fmt.Errorf("failed adding devices to new GPU CDI spec: %v", err)

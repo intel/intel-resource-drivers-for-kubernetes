@@ -26,6 +26,7 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 		name             string
 		existingSpecs    []*cdiapi.Spec
 		detectedDevices  device.DevicesInfo
+		skipVFIOLegacy   bool
 		expectedError    bool
 		expectedGPUNames []string
 		expectedMEINames []string
@@ -366,7 +367,7 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 
 			t.Logf("existing specs: %v", cdiCache.GetVendorSpecs(device.CDIVendor))
 
-			if err := AddDetectedDevicesToCDIRegistry(cdiCache, tt.detectedDevices); (err != nil) != tt.expectedError {
+			if err := AddDetectedDevicesToCDIRegistry(cdiCache, tt.detectedDevices, tt.skipVFIOLegacy); (err != nil) != tt.expectedError {
 				t.Errorf("AddDetectedDevicesToCDIRegistry() error = %v, expectedError %v", err, tt.expectedError)
 			}
 
@@ -423,10 +424,35 @@ func TestUpdateGPUDevices(t *testing.T) {
 		name               string
 		existingSpecs      []*cdiapi.Spec
 		detectedDevices    []*device.DeviceInfo
+		skipVFIOLegacy     bool
 		expectedError      bool
 		expectedGPUDevices []specs.Device
 		expectedMEIDevices []specs.Device
 	}{
+		{
+			name:          "No existing specs, update a VFIO device with legacy VFIO skipped",
+			existingSpecs: []*cdiapi.Spec{},
+			detectedDevices: []*device.DeviceInfo{
+				{UID: "gpu1", VFIODevice: "vfio0", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci", PCIAddress: "addr0"},
+			},
+			skipVFIOLegacy: true,
+			expectedError:  false,
+			expectedGPUDevices: []specs.Device{
+				{
+					Name: "gpu1",
+					ContainerEdits: specs.ContainerEdits{
+						DeviceNodes: []*specs.DeviceNode{
+							{Path: "/dev/vfio/devices/vfio0", HostPath: "/dev/vfio/devices/vfio0", Type: "c"},
+							{Path: "/dev/iommu", HostPath: "/dev/iommu", Type: "c"},
+						},
+						Env: []string{
+							"PCIDEVICE_gpu1=addr0",
+						},
+					},
+				},
+			},
+			expectedMEIDevices: []specs.Device{},
+		},
 		{
 			name:          "No existing specs, update a device",
 			existingSpecs: []*cdiapi.Spec{},
@@ -723,7 +749,7 @@ func TestUpdateGPUDevices(t *testing.T) {
 			}
 			plugintesthelpers.CDICacheDelay()
 
-			if err := UpdateGPUDevices(cdiCache, tt.detectedDevices); (err != nil) != tt.expectedError {
+			if err := UpdateGPUDevices(cdiCache, tt.detectedDevices, tt.skipVFIOLegacy); (err != nil) != tt.expectedError {
 				t.Errorf("UpdateGPUDevices() error = %v, expectedError %v", err, tt.expectedError)
 			}
 
