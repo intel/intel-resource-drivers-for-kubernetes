@@ -8,10 +8,15 @@ package main
 
 import (
 	"context"
+	"net"
+	"path"
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	xpumapi "github.com/intel/xpumanager/xpumd/exporter/intelxpuinfo/api/deviceinfo/v1alpha1"
+	"google.golang.org/grpc"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
 	gpudevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
@@ -466,5 +471,159 @@ func TestXpumDevicesToAllocatableDevicesInfo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// fakeXPUMDServer imitates xpumd being restarted once. On the first connection it streams
+// devicesBeforeRestart and closes the stream when restart is closed. On any later connection
+// it streams devicesAfterRestart and keeps the stream open until the client goes away.
+type fakeXPUMDServer struct {
+	xpumapi.UnimplementedDeviceInfoServer
+	devicesBeforeRestart []*xpumapi.DeviceHealth
+	devicesAfterRestart  []*xpumapi.DeviceHealth
+	restart              chan struct{}
+	connections          atomic.Int32
+}
+
+func (f *fakeXPUMDServer) WatchDeviceHealth(_ *xpumapi.WatchDeviceHealthRequest, stream grpc.ServerStreamingServer[xpumapi.DeviceHealthResponse]) error {
+	if f.connections.Add(1) == 1 {
+		if err := stream.Send(&xpumapi.DeviceHealthResponse{Devices: f.devicesBeforeRestart}); err != nil {
+			return err
+		}
+		select {
+		case <-f.restart:
+		case <-stream.Context().Done():
+		}
+		// Returning ends the stream, the client receives EOF.
+		return nil
+	}
+
+	if err := stream.Send(&xpumapi.DeviceHealthResponse{Devices: f.devicesAfterRestart}); err != nil {
+		return err
+	}
+	<-stream.Context().Done()
+
+	return nil
+}
+
+const xpumdTestDeviceUID = "0000-00-02-0-0x56c0"
+
+func xpumdFrequencyHealth(severity xpumapi.SeverityLevel) []*xpumapi.DeviceHealth {
+	return []*xpumapi.DeviceHealth{
+		{
+			Info:   &xpumapi.DeviceInformation{Pci: &xpumapi.PciInfo{Bdf: "0000:00:02.0", DeviceId: "56c0"}},
+			Health: []*xpumapi.HealthStatus{{Name: "frequency", Severity: severity}},
+		},
+	}
+}
+
+// newXPUMDTestDriver returns a fake driver with a single GPU, and the test root dir.
+func newXPUMDTestDriver(t *testing.T) (*driver, string) {
+	t.Helper()
+
+	testDirs, err := testhelpers.NewTestDirs(gpudevice.DriverName)
+	t.Cleanup(func() { testhelpers.CleanupTest(t, t.Name(), testDirs.TestRoot) })
+	if err != nil {
+		t.Fatalf("setup error creating test dirs: %v", err)
+	}
+
+	testDevices := gpudevice.DevicesInfo{
+		xpumdTestDeviceUID: {
+			UID:           xpumdTestDeviceUID,
+			Model:         "0x56c0",
+			DeviceType:    "gpu",
+			Driver:        "i915",
+			CurrentDriver: "i915",
+			CardName:      "card0",
+			RenderDName:   "renderD128",
+		},
+	}
+	if err := fakesysfs.FakeSysFsGpuContents(testDirs.SysfsRoot, testDirs.DevfsRoot, testDevices, false); err != nil {
+		t.Fatalf("could not create fake sysfs: %v", err)
+	}
+
+	drv, err := getFakeDriver(testDirs)
+	if err != nil {
+		t.Fatalf("could not create fake driver: %v", err)
+	}
+	t.Cleanup(func() { _ = drv.Shutdown(context.TODO()) })
+
+	return drv, testDirs.TestRoot
+}
+
+// startFakeXPUMDServer serves fake xpumd on the socket until the test ends.
+func startFakeXPUMDServer(t *testing.T, socketPath string, devicesBeforeRestart, devicesAfterRestart []*xpumapi.DeviceHealth) *fakeXPUMDServer {
+	t.Helper()
+
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("could not listen on socket %v: %v", socketPath, err)
+	}
+
+	fakeServer := &fakeXPUMDServer{
+		devicesBeforeRestart: devicesBeforeRestart,
+		devicesAfterRestart:  devicesAfterRestart,
+		restart:              make(chan struct{}),
+	}
+	grpcServer := grpc.NewServer()
+	xpumapi.RegisterDeviceInfoServer(grpcServer, fakeServer)
+	go func() { _ = grpcServer.Serve(listener) }()
+	t.Cleanup(grpcServer.Stop)
+
+	return fakeServer
+}
+
+// waitForDeviceHealth waits until the device health reported by the driver becomes expected.
+func waitForDeviceHealth(t *testing.T, drv *driver, deviceUID, expected string) {
+	t.Helper()
+
+	//nolint:forcetypeassert
+	dev := drv.state.Allocatable.(map[string]*gpudevice.DeviceInfo)[deviceUID]
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		drv.state.Lock()
+		health := dev.Health()
+		drv.state.Unlock()
+
+		if health == expected {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected device %v health %v, got %v", deviceUID, expected, health)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestXPUMDListenReconnectsAfterXPUMDRestart(t *testing.T) {
+	drv, testRoot := newXPUMDTestDriver(t)
+	socketPath := path.Join(testRoot, DefaultSocketFilename)
+	fakeServer := startFakeXPUMDServer(t, socketPath,
+		xpumdFrequencyHealth(xpumapi.SeverityLevel_SEVERITY_LEVEL_CRITICAL),
+		xpumdFrequencyHealth(xpumapi.SeverityLevel_SEVERITY_LEVEL_OK))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		drv.xpumdListen(ctx, socketPath, false)
+	}()
+
+	waitForDeviceHealth(t, drv, xpumdTestDeviceUID, gpudevice.HealthUnhealthy)
+
+	// xpumd restarts: the listener must reconnect and keep consuming health updates.
+	close(fakeServer.restart)
+	waitForDeviceHealth(t, drv, xpumdTestDeviceUID, gpudevice.HealthHealthy)
+	if connections := fakeServer.connections.Load(); connections != 2 {
+		t.Errorf("expected listener to connect twice, got %d connections", connections)
+	}
+
+	// Canceling the context interrupts the stream, the listener stops after the error retry delay.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("xpumd listener did not stop")
 	}
 }

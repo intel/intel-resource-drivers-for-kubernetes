@@ -26,6 +26,7 @@ import (
 	"github.com/containers/nri-plugins/pkg/udev"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
+	cdihelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/cdihelpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 	helpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
 	testhelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/plugintesthelpers"
@@ -1619,4 +1620,104 @@ func TestWatchDevices_ContextCancelledAfterStart(t *testing.T) {
 	cancel()
 
 	waitForWatchDevicesExit(t, done, 3*time.Second)
+}
+
+func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
+	testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+	defer testhelpers.CleanupTest(t, "TestRefreshDeviceOnDiscoveryChange", testDirs.TestRoot)
+	if err != nil {
+		t.Fatalf("setup error: %v", err)
+	}
+
+	const deviceUID = "0000-00-02-0-0x56c0"
+	const pciAddress = "0000:00:02.0"
+
+	os.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+	defer os.Unsetenv(helpers.DevfsEnvVarName)
+
+	fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+
+	drv, err := getFakeDriver(testDirs)
+	if err != nil {
+		t.Fatalf("could not create fake driver: %v", err)
+	}
+	defer func() { _ = drv.Shutdown(context.TODO()) }()
+	drv.state.SysfsRoot = testDirs.SysfsRoot
+
+	//nolint:forcetypeassert
+	allocatable := drv.state.Allocatable.(map[string]*device.DeviceInfo)
+	if allocatable[deviceUID] == nil {
+		t.Fatalf("expected device %v in allocatable devices: %+v", deviceUID, allocatable)
+	}
+	initialDevice := allocatable[deviceUID].DeepCopy()
+
+	testcases := []struct {
+		name            string
+		pciAddress      string
+		setup           func(t *testing.T)
+		expectedPublish bool
+		check           func(t *testing.T)
+	}{
+		{
+			name:            "device neither discoverable nor cached is ignored",
+			pciAddress:      "0000:00:03.0",
+			expectedPublish: false,
+		},
+		{
+			name:       "cached device disappeared from sysfs is tainted",
+			pciAddress: pciAddress,
+			setup: func(t *testing.T) {
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+					t.Fatalf("setup error: could not remove fake device: %v", err)
+				}
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+					t.Errorf("expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
+				}
+			},
+		},
+		{
+			name:       "newly discovered device is added to allocatable devices and CDI",
+			pciAddress: pciAddress,
+			setup: func(t *testing.T) {
+				delete(allocatable, deviceUID)
+				if err := cdihelpers.RemoveDevices(drv.state.CdiCache, []string{deviceUID}); err != nil {
+					t.Fatalf("setup error: could not remove CDI device: %v", err)
+				}
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if _, found := allocatable[deviceUID]; !found {
+					t.Errorf("expected new device %v to be added to allocatable devices: %+v", deviceUID, allocatable)
+				}
+				if !gpuCDIDeviceExists(t, drv.state, deviceUID) {
+					t.Errorf("expected GPU CDI device for new device %v", deviceUID)
+				}
+			},
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every case starts from the discovered and cached device.
+			fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+			allocatable[deviceUID] = initialDevice.DeepCopy()
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+
+			needToPublish, err := drv.state.RefreshDeviceOnDriverEvent(tc.pciAddress, device.SysfsXeDriverName)
+			if err != nil {
+				t.Fatalf("unexpected error refreshing device: %v", err)
+			}
+			if needToPublish != tc.expectedPublish {
+				t.Errorf("expected ResourceSlice publishing needed %v, got %v", tc.expectedPublish, needToPublish)
+			}
+			if tc.check != nil {
+				tc.check(t)
+			}
+		})
+	}
 }

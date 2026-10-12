@@ -111,6 +111,12 @@ func TestWritePreparedClaimsToFile(t *testing.T) {
 			expectedError:  false,
 			expectedOutput: `{}`,
 		},
+		{
+			name:           "NilClaims",
+			claims:         nil,
+			expectedError:  false,
+			expectedOutput: `{}`,
+		},
 	}
 
 	for _, tt := range tests {

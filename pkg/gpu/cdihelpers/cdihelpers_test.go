@@ -59,6 +59,63 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 			expectedError: false,
 		},
 		{
+			name:          "No existing specs, VFIO devices with and without iommufd",
+			existingSpecs: nil,
+			detectedDevices: device.DevicesInfo{
+				"0000-0f-00-0-0xe211": {
+					Model:         "0xe211",
+					PCIAddress:    "0000:0f:00.0",
+					DeviceType:    "gpu",
+					VFIODevice:    "vfio0",
+					IOMMUGroup:    "15",
+					UID:           "0000-0f-00-0-0xe211",
+					Driver:        "xe",
+					CurrentDriver: "xe-vfio-pci",
+				},
+				"0000-10-00-0-0xe211": {
+					Model:         "0xe211",
+					PCIAddress:    "0000:10:00.0",
+					DeviceType:    "gpu",
+					IOMMUGroup:    "16",
+					UID:           "0000-10-00-0-0xe211",
+					Driver:        "xe",
+					CurrentDriver: "xe-vfio-pci",
+				},
+			},
+			expectedError:    false,
+			expectedGPUNames: []string{"0000-0f-00-0-0xe211", "0000-10-00-0-0xe211"},
+		},
+		{
+			// A device without iommufd has only legacy VFIO device nodes, skipping them leaves the
+			// device without device nodes, so it is not added to the CDI spec.
+			name:          "No existing specs, VFIO devices with and without iommufd, legacy VFIO skipped",
+			existingSpecs: nil,
+			detectedDevices: device.DevicesInfo{
+				"0000-0f-00-0-0xe211": {
+					Model:         "0xe211",
+					PCIAddress:    "0000:0f:00.0",
+					DeviceType:    "gpu",
+					VFIODevice:    "vfio0",
+					IOMMUGroup:    "15",
+					UID:           "0000-0f-00-0-0xe211",
+					Driver:        "xe",
+					CurrentDriver: "xe-vfio-pci",
+				},
+				"0000-10-00-0-0xe211": {
+					Model:         "0xe211",
+					PCIAddress:    "0000:10:00.0",
+					DeviceType:    "gpu",
+					IOMMUGroup:    "16",
+					UID:           "0000-10-00-0-0xe211",
+					Driver:        "xe",
+					CurrentDriver: "xe-vfio-pci",
+				},
+			},
+			skipVFIOLegacy:   true,
+			expectedError:    false,
+			expectedGPUNames: []string{"0000-0f-00-0-0xe211"},
+		},
+		{
 			name:          "No existing specs, add two new devices",
 			existingSpecs: nil,
 			detectedDevices: device.DevicesInfo{
@@ -451,6 +508,42 @@ func TestUpdateGPUDevices(t *testing.T) {
 					},
 				},
 			},
+			expectedMEIDevices: []specs.Device{},
+		},
+		{
+			name:          "No existing specs, update a VFIO device without iommufd",
+			existingSpecs: []*cdiapi.Spec{},
+			detectedDevices: []*device.DeviceInfo{
+				{UID: "gpu1", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci", PCIAddress: "addr0"},
+			},
+			expectedError: false,
+			expectedGPUDevices: []specs.Device{
+				{
+					Name: "gpu1",
+					ContainerEdits: specs.ContainerEdits{
+						DeviceNodes: []*specs.DeviceNode{
+							{Path: "/dev/vfio/15", HostPath: "/dev/vfio/15", Type: "c"},
+							{Path: "/dev/vfio/vfio", HostPath: "/dev/vfio/vfio", Type: "c"},
+						},
+						Env: []string{
+							"PCIDEVICE_gpu1=addr0",
+						},
+					},
+				},
+			},
+			expectedMEIDevices: []specs.Device{},
+		},
+		{
+			// Without iommufd, only legacy VFIO device nodes are available. Skipping them leaves the
+			// device without device nodes, so it is not added to the CDI spec.
+			name:          "No existing specs, update a VFIO device without iommufd, legacy VFIO skipped",
+			existingSpecs: []*cdiapi.Spec{},
+			detectedDevices: []*device.DeviceInfo{
+				{UID: "gpu1", IOMMUGroup: "15", Driver: "xe", CurrentDriver: "xe-vfio-pci", PCIAddress: "addr0"},
+			},
+			skipVFIOLegacy:     true,
+			expectedError:      false,
+			expectedGPUDevices: []specs.Device{},
 			expectedMEIDevices: []specs.Device{},
 		},
 		{

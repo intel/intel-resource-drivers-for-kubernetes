@@ -7,6 +7,8 @@
 package main
 
 import (
+	"os"
+	"path"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,8 +19,10 @@ import (
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 
+	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
 	cdihelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/cdihelpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
+	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/plugintesthelpers"
 )
 
@@ -610,6 +614,135 @@ func TestGetRequestDeviceClassNameFromClaim(t *testing.T) {
 			if got != testcase.expected {
 				t.Errorf("expected device class %q, got %q", testcase.expected, got)
 			}
+		})
+	}
+}
+
+// newFakeSysfsWithGpu creates fake sysfs with a single xe-bound GPU, points the sysfs root env
+// var to it, and returns the test dirs. The caller is expected to cleanup the test root.
+func newFakeSysfsWithGpu(t *testing.T, pciAddress string) plugintesthelpers.TestDirsType {
+	t.Helper()
+
+	testDirs, err := plugintesthelpers.NewTestDirs(device.DriverName)
+	if err != nil {
+		t.Fatalf("setup error: %v", err)
+	}
+
+	deviceUID := helpers.DeviceUIDFromPCIinfo(pciAddress, "0x56c0")
+	if err := fakesysfs.FakeSysFsGpuContents(testDirs.SysfsRoot, testDirs.DevfsRoot, device.DevicesInfo{
+		deviceUID: {
+			UID:           deviceUID,
+			PCIAddress:    pciAddress,
+			Model:         "0x56c0",
+			DeviceType:    device.GpuDeviceType,
+			CardName:      "card0",
+			RenderDName:   "renderD128",
+			MEIName:       "mei0",
+			Driver:        device.SysfsXeDriverName,
+			CurrentDriver: device.SysfsXeDriverName,
+		},
+	}, false); err != nil {
+		t.Fatalf("setup error: could not create fake sysfs: %v", err)
+	}
+	t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+
+	return testDirs
+}
+
+func TestDeduceTargetVFIODriver(t *testing.T) {
+	tests := []struct {
+		name            string
+		defaultDriver   string
+		unloadedDrivers []string
+		expectedDriver  string
+		expectedErr     string
+	}{
+		{
+			name:           "xe prefers xe-vfio-pci",
+			defaultDriver:  device.SysfsXeDriverName,
+			expectedDriver: device.SysfsXeVFIODriverName,
+		},
+		{
+			name:            "xe falls back to vfio-pci",
+			defaultDriver:   device.SysfsXeDriverName,
+			unloadedDrivers: []string{device.SysfsXeVFIODriverName},
+			expectedDriver:  device.SysfsVFIODriverName,
+		},
+		{
+			name:           "i915 uses vfio-pci",
+			defaultDriver:  device.SysfsI915DriverName,
+			expectedDriver: device.SysfsVFIODriverName,
+		},
+		{
+			name:            "no VFIO driver loaded",
+			defaultDriver:   device.SysfsXeDriverName,
+			unloadedDrivers: []string{device.SysfsXeVFIODriverName, device.SysfsVFIODriverName},
+			expectedErr:     "no suitable kernel module is available",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs := newFakeSysfsWithGpu(t, "0000:00:02.0")
+			defer plugintesthelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+
+			for _, driver := range tt.unloadedDrivers {
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, "bus/pci/drivers", driver)); err != nil {
+					t.Fatalf("setup error: could not remove fake driver dir: %v", err)
+				}
+			}
+
+			driver, err := deduceTargetVFIODriver(tt.defaultDriver)
+			errorCheck(t, tt.name, tt.expectedErr, err)
+			if driver != tt.expectedDriver {
+				t.Errorf("expected driver %q, got %q", tt.expectedDriver, driver)
+			}
+		})
+	}
+}
+
+func TestChangeKernelDriverErrors(t *testing.T) {
+	const pciAddress = "0000:00:02.0"
+
+	tests := []struct {
+		name          string
+		driver        string
+		manageBinding bool
+		expectedErr   string
+	}{
+		{
+			name:          "unsupported driver",
+			driver:        "nvidia",
+			manageBinding: true,
+			expectedErr:   "unsupported driver",
+		},
+		{
+			name:          "binding management disabled",
+			driver:        device.SysfsVFIODriverName,
+			manageBinding: false,
+			expectedErr:   "driver binding management is disabled",
+		},
+		{
+			name:          "unbinding fails",
+			driver:        device.SysfsVFIODriverName,
+			manageBinding: true,
+			expectedErr:   "failed to unbind device",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs := newFakeSysfsWithGpu(t, pciAddress)
+			defer plugintesthelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+
+			// The current driver of the device cannot unbind it.
+			if err := os.Remove(path.Join(testDirs.SysfsRoot, "bus/pci/drivers", device.SysfsXeDriverName, "unbind")); err != nil {
+				t.Fatalf("setup error: could not remove fake unbind file: %v", err)
+			}
+
+			state := &nodeState{ManageBinding: tt.manageBinding}
+			err := state.changeKernelDriver(pciAddress, tt.driver)
+			errorCheck(t, tt.name, tt.expectedErr, err)
 		})
 	}
 }
