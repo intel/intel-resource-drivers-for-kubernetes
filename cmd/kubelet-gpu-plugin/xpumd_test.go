@@ -23,19 +23,21 @@ import (
 	testhelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/plugintesthelpers"
 )
 
-// WARNING: THIS IS A STATEFUL TEST - THE DRIVER IS _NOT_ CREATED PER TEST CASE,
-// INSTEAD IT IS CREATED ONCE BEFORE THE TEST LOOP, AND EVERY NEXT TEST CASE MUTATES
-// THE SAME DRIVER STATE.
-func TestConsumeXPUMDDeviceDetails(t *testing.T) {
+const xpumdTestDeviceUID = "0000-00-02-0-0x56c0"
+
+// newXPUMDTestDriver returns a fake driver with a single GPU, and the test root dir.
+func newXPUMDTestDriver(t *testing.T) (*driver, string) {
+	t.Helper()
+
 	testDirs, err := testhelpers.NewTestDirs(gpudevice.DriverName)
-	defer testhelpers.CleanupTest(t, "GPU TestConsumeXPUMDDeviceDetails", testDirs.TestRoot)
+	t.Cleanup(func() { testhelpers.CleanupTest(t, t.Name(), testDirs.TestRoot) })
 	if err != nil {
 		t.Fatalf("setup error creating test dirs: %v", err)
 	}
 
 	testDevices := gpudevice.DevicesInfo{
-		"0000-00-02-0-0x56c0": {
-			UID:           "0000-00-02-0-0x56c0",
+		xpumdTestDeviceUID: {
+			UID:           xpumdTestDeviceUID,
 			Model:         "0x56c0",
 			DeviceType:    "gpu",
 			Driver:        "i915",
@@ -54,13 +56,22 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not create fake driver: %v", err)
 	}
-	defer func() { _ = drv.Shutdown(context.TODO()) }()
+	t.Cleanup(func() { _ = drv.Shutdown(context.TODO()) })
+
+	return drv, testDirs.TestRoot
+}
+
+// WARNING: THIS IS A STATEFUL TEST - THE DRIVER IS _NOT_ CREATED PER TEST CASE,
+// INSTEAD IT IS CREATED ONCE BEFORE THE TEST LOOP, AND EVERY NEXT TEST CASE MUTATES
+// THE SAME DRIVER STATE.
+func TestConsumeXPUMDDeviceDetails(t *testing.T) {
+	drv, _ := newXPUMDTestDriver(t)
 
 	//nolint:forcetypeassert // We want the code to panic if our assumption turns out to be wrong.
 	allocatable := drv.state.Allocatable.(map[string]*gpudevice.DeviceInfo)
-	dev, found := allocatable["0000-00-02-0-0x56c0"]
+	dev, found := allocatable[xpumdTestDeviceUID]
 	if !found {
-		t.Fatal("device 0000-00-02-0-0x56c0 not found in allocatable")
+		t.Fatalf("device %v not found in allocatable", xpumdTestDeviceUID)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -208,13 +219,13 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			drv.ConsumeXPUMDDeviceDetails(ctx, tt.updates)
 
 			// Check drv.state.Allocatable has been updated with the new health and memory info.
-			updatedDev, exists := drv.state.Allocatable.(map[string]*gpudevice.DeviceInfo)["0000-00-02-0-0x56c0"]
+			updatedDev, exists := allocatable[xpumdTestDeviceUID]
 			if tt.missingDevice {
 				// Nothing to check, the error must have been logged.
 				return
 			}
 			if !exists {
-				t.Fatalf("device %v not found in allocatable after update", "0000-00-02-0-0x56c0")
+				t.Fatalf("device %v not found in allocatable after update", xpumdTestDeviceUID)
 			}
 			if updatedDev.Health() != tt.expectedHealth {
 				t.Errorf("expected health %s, got %s", tt.expectedHealth, updatedDev.Health())
@@ -506,8 +517,6 @@ func (f *fakeXPUMDServer) WatchDeviceHealth(_ *xpumapi.WatchDeviceHealthRequest,
 	return nil
 }
 
-const xpumdTestDeviceUID = "0000-00-02-0-0x56c0"
-
 func xpumdFrequencyHealth(severity xpumapi.SeverityLevel) []*xpumapi.DeviceHealth {
 	return []*xpumapi.DeviceHealth{
 		{
@@ -515,40 +524,6 @@ func xpumdFrequencyHealth(severity xpumapi.SeverityLevel) []*xpumapi.DeviceHealt
 			Health: []*xpumapi.HealthStatus{{Name: "frequency", Severity: severity}},
 		},
 	}
-}
-
-// newXPUMDTestDriver returns a fake driver with a single GPU, and the test root dir.
-func newXPUMDTestDriver(t *testing.T) (*driver, string) {
-	t.Helper()
-
-	testDirs, err := testhelpers.NewTestDirs(gpudevice.DriverName)
-	t.Cleanup(func() { testhelpers.CleanupTest(t, t.Name(), testDirs.TestRoot) })
-	if err != nil {
-		t.Fatalf("setup error creating test dirs: %v", err)
-	}
-
-	testDevices := gpudevice.DevicesInfo{
-		xpumdTestDeviceUID: {
-			UID:           xpumdTestDeviceUID,
-			Model:         "0x56c0",
-			DeviceType:    "gpu",
-			Driver:        "i915",
-			CurrentDriver: "i915",
-			CardName:      "card0",
-			RenderDName:   "renderD128",
-		},
-	}
-	if err := fakesysfs.FakeSysFsGpuContents(testDirs.SysfsRoot, testDirs.DevfsRoot, testDevices, false); err != nil {
-		t.Fatalf("could not create fake sysfs: %v", err)
-	}
-
-	drv, err := getFakeDriver(testDirs)
-	if err != nil {
-		t.Fatalf("could not create fake driver: %v", err)
-	}
-	t.Cleanup(func() { _ = drv.Shutdown(context.TODO()) })
-
-	return drv, testDirs.TestRoot
 }
 
 // startFakeXPUMDServer serves fake xpumd on the socket until the test ends.
