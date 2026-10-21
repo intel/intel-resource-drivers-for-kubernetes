@@ -36,7 +36,7 @@ spec:
   containers:
   - name: with-resource
     image: ubuntu:24.04
-    command: ["sh", "-c", "ls -lR /dev/ && sleep 3600"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -lR /dev/ && sleep 1h & wait"]
     resources:
       claims:
       - name: resource

@@ -12,22 +12,22 @@ spec:
     constraints:
     - matchAttribute: "gpu.intel.com/pciRoot"
 ---
-apiversion: v1
+apiVersion: v1
 kind: Pod
 metadata:
   name: test-inline-claim
 spec:
-  restartpolicy: never
+  restartPolicy: Never
   containers:
   - name: with-resource
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/dri/ && sleep 60"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/dri/ && sleep 1h & wait"]
     resources:
       claims:
       - name: resource
   - name: without-resource
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/ && sleep 60"]
-  resourceclaims:
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/ && sleep 1h & wait"]
+  resourceClaims:
   - name: resource
-    resourceclaimname: same-pciroot-gpus
+    resourceClaimName: same-pciroot-gpus
