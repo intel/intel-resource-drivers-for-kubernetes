@@ -117,7 +117,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 
 	detectedVFDevices := device.GetCDIDevices(pfdevices)
 
-	state, err := newNodeState(detectedVFDevices, config.CommonFlags.CdiRoot, preparedClaimsFilePath, config.CommonFlags.NodeName)
+	state, err := newNodeState(detectedVFDevices, preparedClaimsFilePath, config.CommonFlags.NodeName, config.CommonFlags.CDIRoots)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new NodeState: %v", err)
 	}

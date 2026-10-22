@@ -62,6 +62,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 	sysfsRoot := helpers.GetSysfsRoot("bus/pci")
 	klog.Infof("sysfs root: %v", sysfsRoot)
 	klog.Infof("devfs root: %v", helpers.GetDevfsRoot("dri"))
+	klog.Infof("CDI roots: %v", config.CommonFlags.CDIRoots)
 
 	gpuFlags, err := getGPUFlags(config.DriverFlags)
 	if err != nil {
@@ -91,7 +92,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 	}
 
 	klog.V(3).Info("Creating new NodeState")
-	driver.state, err = newNodeState(detectedDevices, config.CommonFlags.CdiRoot, driver.state.PreparedClaimsFilePath, driver.state.SysfsRoot, driver.state.NodeName, gpuFlags.ManageBinding, gpuFlags.SkipVFIOLegacy)
+	driver.state, err = newNodeState(detectedDevices, config.CommonFlags.CDIRoots, driver.state.PreparedClaimsFilePath, driver.state.SysfsRoot, driver.state.NodeName, gpuFlags.ManageBinding, gpuFlags.SkipVFIOLegacy)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new NodeState: %v", err)
 	}
