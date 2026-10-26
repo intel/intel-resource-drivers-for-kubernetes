@@ -9,6 +9,7 @@ package discovery
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -75,13 +76,34 @@ type I915GemMemClassInstance struct {
 	Instance uint16
 }
 
+// xeDeviceQueryIoctl issues DRM_IOCTL_XE_DEVICE_QUERY. Kernel writes query
+// results into buf, which q.Data points to (nil for size probe).
+// It is a variable so that unit tests can fake the kernel driver.
+var xeDeviceQueryIoctl = func(fd uintptr, q *XeDeviceQuery, buf []byte) syscall.Errno {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, IoctlXeDeviceQuery,
+		uintptr(unsafe.Pointer(q))) //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_XE_DEVICE_QUERY ioctl
+	runtime.KeepAlive(buf)
+	return errno
+}
+
+// i915QueryIoctl issues DRM_IOCTL_I915_QUERY. Kernel reads item via
+// q.Items_ptr and writes query results into buf, which item.Data_ptr points to
+// (nil for size probe). It is a variable so that unit tests can fake the kernel driver.
+var i915QueryIoctl = func(fd uintptr, q *I915Query, item *I915QueryItem, buf []byte) syscall.Errno {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, IoctlI915Query,
+		uintptr(unsafe.Pointer(q))) //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_I915_QUERY ioctl
+	runtime.KeepAlive(item)
+	runtime.KeepAlive(buf)
+	return errno
+}
+
 // xeDeviceQueryBuf issues a two-step DRM_IOCTL_XE_DEVICE_QUERY:
 // step 1 with size=0 to get required buffer size, step 2 to fill the buffer.
 func xeDeviceQueryBuf(fd uintptr, queryType uint32) ([]byte, error) {
 	klog.V(5).Info("xe ioctl", "queryType", queryType)
 	q := XeDeviceQuery{Query: queryType}
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, IoctlXeDeviceQuery,
-		uintptr(unsafe.Pointer(&q))); errno != 0 { //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_XE_DEVICE_QUERY ioctl
+
+	if errno := xeDeviceQueryIoctl(fd, &q, nil); errno != 0 {
 		klog.V(5).Info("xe ioctl size-probe failed", "queryType", queryType, "errno", errno) //nolint:gosec // G706: errno is syscall.Errno, not user input
 		return nil, errno
 	}
@@ -90,8 +112,7 @@ func xeDeviceQueryBuf(fd uintptr, queryType uint32) ([]byte, error) {
 	}
 	buf := make([]byte, q.Size)
 	q.Data = uint64(uintptr(unsafe.Pointer(&buf[0]))) //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_XE_DEVICE_QUERY ioctl data
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, IoctlXeDeviceQuery,
-		uintptr(unsafe.Pointer(&q))); errno != 0 { //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_XE_DEVICE_QUERY ioctl
+	if errno := xeDeviceQueryIoctl(fd, &q, buf); errno != 0 {
 		klog.V(5).Info("xe ioctl data call failed", "queryType", queryType, "errno", errno) //nolint:gosec // G706: errno is syscall.Errno, not user input
 		return nil, errno
 	}
@@ -139,8 +160,7 @@ func i915ReadMemoryMiB(fd uintptr) (uint64, error) {
 		Num_items: 1,
 		Items_ptr: uint64(uintptr(unsafe.Pointer(&item))), //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_I915_QUERY items_ptr
 	}
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, IoctlI915Query,
-		uintptr(unsafe.Pointer(&q))); errno != 0 { //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_I915_QUERY ioctl
+	if errno := i915QueryIoctl(fd, &q, &item, nil); errno != 0 {
 		return 0, fmt.Errorf("i915 query mem regions size probe failed: %v", errno) //nolint:gosec // G706: errno is syscall.Errno, not user input
 	}
 	if item.Length <= 0 {
@@ -150,8 +170,7 @@ func i915ReadMemoryMiB(fd uintptr) (uint64, error) {
 	// Step 2: allocate and fill buffer.
 	buf := make([]byte, item.Length)
 	item.Data_ptr = uint64(uintptr(unsafe.Pointer(&buf[0]))) //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_I915_QUERY data_ptr
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, IoctlI915Query,
-		uintptr(unsafe.Pointer(&q))); errno != 0 { //nolint:gosec // unsafe.Pointer required for DRM_IOCTL_I915_QUERY ioctl
+	if errno := i915QueryIoctl(fd, &q, &item, buf); errno != 0 {
 		return 0, fmt.Errorf("i915 query mem regions data call failed: %v", errno) //nolint:gosec // G706: errno is syscall.Errno, not user input
 	}
 
