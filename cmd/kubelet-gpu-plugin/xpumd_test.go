@@ -723,3 +723,81 @@ func TestXPUMDListenReconnectsAfterXPUMDRestart(t *testing.T) {
 		t.Fatal("xpumd listener did not stop")
 	}
 }
+
+func TestApplyHealthStatus(t *testing.T) {
+	tests := []struct {
+		name            string
+		oldHealth       map[string]string
+		newHealth       map[string]string
+		expectedPublish bool
+		expectedHealth  map[string]string
+	}{
+		{
+			name:            "unchanged health",
+			oldHealth:       map[string]string{"temperature": gpudevice.HealthHealthy},
+			newHealth:       map[string]string{"temperature": gpudevice.HealthHealthy},
+			expectedPublish: false,
+			expectedHealth:  map[string]string{"temperature": gpudevice.HealthHealthy},
+		},
+		{
+			name:            "known health changes",
+			oldHealth:       map[string]string{"temperature": gpudevice.HealthHealthy},
+			newHealth:       map[string]string{"temperature": gpudevice.HealthUnhealthy},
+			expectedPublish: true,
+			expectedHealth:  map[string]string{"temperature": gpudevice.HealthUnhealthy},
+		},
+		{
+			// Overall health is published in the ResourceSlice, it changes from unknown to healthy.
+			name:            "first healthy status of device with unknown health needs publishing",
+			oldHealth:       map[string]string{},
+			newHealth:       map[string]string{"temperature": gpudevice.HealthHealthy},
+			expectedPublish: true,
+			expectedHealth:  map[string]string{"temperature": gpudevice.HealthHealthy},
+		},
+		{
+			name:            "new healthy status of healthy device does not need publishing",
+			oldHealth:       map[string]string{"temperature": gpudevice.HealthHealthy},
+			newHealth:       map[string]string{"temperature": gpudevice.HealthHealthy, "memory": gpudevice.HealthHealthy},
+			expectedPublish: false,
+			expectedHealth:  map[string]string{"temperature": gpudevice.HealthHealthy, "memory": gpudevice.HealthHealthy},
+		},
+		{
+			name:            "unhealthy status no longer reported is considered healthy",
+			oldHealth:       map[string]string{"temperature": gpudevice.HealthUnhealthy},
+			newHealth:       map[string]string{},
+			expectedPublish: true,
+			expectedHealth:  map[string]string{},
+		},
+		{
+			name: "driver's own health statuses are kept",
+			oldHealth: map[string]string{
+				"temperature":                          gpudevice.HealthHealthy,
+				gpudevice.DriverChangeFailed:           gpudevice.HealthUnhealthy,
+				gpudevice.HealthStatusUnexpectedDriver: gpudevice.HealthUnhealthy,
+			},
+			newHealth: map[string]string{"temperature": gpudevice.HealthHealthy},
+			// xpumd does not report the driver's own health statuses, so they are seen as no longer
+			// reported unhealthy statuses, and republishing is requested even though they are kept.
+			expectedPublish: true,
+			expectedHealth: map[string]string{
+				"temperature":                          gpudevice.HealthHealthy,
+				gpudevice.DriverChangeFailed:           gpudevice.HealthUnhealthy,
+				gpudevice.HealthStatusUnexpectedDriver: gpudevice.HealthUnhealthy,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			foundDevice := &gpudevice.DeviceInfo{UID: "uid1", HealthStatus: tt.oldHealth}
+			newDeviceInfo := &gpudevice.DeviceInfo{UID: "uid1", HealthStatus: tt.newHealth}
+
+			if needToPublish := applyHealthStatus(foundDevice, newDeviceInfo); needToPublish != tt.expectedPublish {
+				t.Errorf("expected ResourceSlice publishing needed %v, got %v", tt.expectedPublish, needToPublish)
+			}
+			if !reflect.DeepEqual(foundDevice.HealthStatus, tt.expectedHealth) {
+				t.Errorf("expected health status %v, got %v", tt.expectedHealth, foundDevice.HealthStatus)
+			}
+		})
+	}
+}

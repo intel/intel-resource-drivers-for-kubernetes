@@ -69,7 +69,9 @@ func TestGPUFakeSysfs(t *testing.T) {
 	}
 }
 
-func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
+// newTestDriverConfig returns driver config using the test dirs, with the node object that
+// kubelet-plugin accesses already created in the fake client.
+func newTestDriverConfig(testDirs testhelpers.TestDirsType, gpuFlags *GPUFlags) (*helpers.Config, error) {
 	nodeName := "node1"
 	config := &helpers.Config{
 		CommonFlags: &helpers.Flags{
@@ -78,11 +80,26 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 			KubeletPluginDir:          testDirs.KubeletPluginDir,
 			KubeletPluginsRegistryDir: testDirs.KubeletPluginRegistryDir,
 		},
-		Coreclient: kubefake.NewClientset(),
-		DriverFlags: &GPUFlags{
-			ManageBinding: true,
-			MaxGPUShares:  DefaultMaxGPUShares,
-		}, // ensure correct type to avoid nil type assertion failure
+		Coreclient:  kubefake.NewClientset(),
+		DriverFlags: gpuFlags,
+	}
+
+	// kubelet-plugin will access node object, it needs to exist.
+	newNode := &core.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+	if _, err := config.Coreclient.CoreV1().Nodes().Create(context.TODO(), newNode, metav1.CreateOptions{}); err != nil {
+		return nil, fmt.Errorf("failed creating fake node object: %v", err)
+	}
+
+	return config, nil
+}
+
+func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
+	config, err := newTestDriverConfig(testDirs, &GPUFlags{
+		ManageBinding: true,
+		MaxGPUShares:  DefaultMaxGPUShares,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if err := os.MkdirAll(config.CommonFlags.KubeletPluginDir, 0755); err != nil {
@@ -93,12 +110,6 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 	}
 
 	os.Setenv("SYSFS_ROOT", testDirs.SysfsRoot)
-
-	// kubelet-plugin will access node object, it needs to exist.
-	newNode := &core.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
-	if _, err := config.Coreclient.CoreV1().Nodes().Create(context.TODO(), newNode, metav1.CreateOptions{}); err != nil {
-		return nil, fmt.Errorf("failed creating fake node object: %v", err)
-	}
 
 	helperdriver, err := newDriver(context.TODO(), config)
 	if err != nil {
@@ -915,6 +926,48 @@ func TestNodeUnprepareResources(t *testing.T) {
 				},
 			},
 		},
+		{
+			// Could be a claim of a stuck Pod after reboot.
+			name:             "device no longer present on the node",
+			request:          []kubeletplugin.NamespacedObject{{UID: "uid4"}},
+			expectedResponse: map[types.UID]error{"uid4": nil},
+			preparedClaims: ClaimPreparations{
+				"uid4": {
+					PreparedDevices: []PreparedDevice{
+						{
+							KubeletpluginDevice: kubeletplugin.Device{
+								Requests: []string{"request4"}, PoolName: "node1", DeviceName: "0000-09-00-0-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-09-00-0-0x0bda"},
+							},
+						},
+					},
+				},
+			},
+			expectedPreparedClaims: ClaimPreparations{},
+		},
+		{
+			// Kubelet retries unprepare, e.g. when the response to the previous call was lost.
+			name:             "claim that is not prepared",
+			request:          []kubeletplugin.NamespacedObject{{UID: "uid5"}},
+			expectedResponse: map[types.UID]error{"uid5": nil},
+			preparedClaims: ClaimPreparations{
+				"uid3": {
+					PreparedDevices: []PreparedDevice{
+						{
+							KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request3"}, PoolName: "node1", DeviceName: "0000-af-00-2-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-af-00-2-0x0bda"}},
+						},
+					},
+				},
+			},
+			expectedPreparedClaims: ClaimPreparations{
+				"uid3": {
+					PreparedDevices: []PreparedDevice{
+						{
+							KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request3"}, PoolName: "node1", DeviceName: "0000-af-00-2-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-af-00-2-0x0bda"}},
+						},
+					},
+				},
+			},
+		},
 	}
 
 	for _, testcase := range testcases {
@@ -1630,6 +1683,7 @@ func TestWatchDevices_ContextCancelledAfterStart(t *testing.T) {
 	waitForWatchDevicesExit(t, done, 3*time.Second)
 }
 
+//nolint:cyclop // test code
 func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 	testDirs, err := testhelpers.NewTestDirs(device.DriverName)
 	defer testhelpers.CleanupTest(t, "TestRefreshDeviceOnDiscoveryChange", testDirs.TestRoot)
@@ -1660,8 +1714,10 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 	initialDevice := allocatable[deviceUID].DeepCopy()
 
 	testcases := []struct {
-		name            string
-		pciAddress      string
+		name       string
+		pciAddress string
+		// udevDriver is the driver reported by the udev bind event.
+		udevDriver      string
 		setup           func(t *testing.T)
 		expectedPublish bool
 		check           func(t *testing.T)
@@ -1669,11 +1725,13 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 		{
 			name:            "device neither discoverable nor cached is ignored",
 			pciAddress:      "0000:00:03.0",
+			udevDriver:      device.SysfsXeDriverName,
 			expectedPublish: false,
 		},
 		{
 			name:       "cached device disappeared from sysfs is tainted",
 			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
 			setup: func(t *testing.T) {
 				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
 					t.Fatalf("setup error: could not remove fake device: %v", err)
@@ -1689,6 +1747,7 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 		{
 			name:       "newly discovered device is added to allocatable devices and CDI",
 			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
 			setup: func(t *testing.T) {
 				delete(allocatable, deviceUID)
 				if err := cdihelpers.RemoveDevices(drv.state.CdiCache, []string{deviceUID}); err != nil {
@@ -1705,6 +1764,46 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:       "device that reappears in sysfs is untainted",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+					t.Fatalf("setup error: could not remove fake device: %v", err)
+				}
+				if _, err := drv.state.RefreshDeviceOnDriverEvent(pciAddress, device.SysfsXeDriverName); err != nil {
+					t.Fatalf("setup error: could not refresh disappeared device: %v", err)
+				}
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+					t.Fatalf("setup error: expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
+				}
+				fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthHealthy {
+					t.Errorf("expected reappeared device to be untainted, got: %+v", allocatable[deviceUID].HealthStatus)
+				}
+			},
+		},
+		{
+			// Bind event is processed only after the device was already unbound again.
+			name:       "outdated bind event does not change cached driver",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				recreateFakeGpu(t, testDirs, &device.DeviceInfo{
+					UID: deviceUID, PCIAddress: pciAddress, Model: "0x56c0", DeviceType: device.GpuDeviceType, Driver: device.SysfsXeDriverName,
+				})
+			},
+			expectedPublish: false,
+			check: func(t *testing.T) {
+				if allocatable[deviceUID].CurrentDriver != device.SysfsXeDriverName {
+					t.Errorf("expected cached driver %v, got %v", device.SysfsXeDriverName, allocatable[deviceUID].CurrentDriver)
+				}
+			},
+		},
 	}
 
 	for _, tc := range testcases {
@@ -1716,7 +1815,7 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 				tc.setup(t)
 			}
 
-			needToPublish, err := drv.state.RefreshDeviceOnDriverEvent(tc.pciAddress, device.SysfsXeDriverName)
+			needToPublish, err := drv.state.RefreshDeviceOnDriverEvent(tc.pciAddress, tc.udevDriver)
 			if err != nil {
 				t.Fatalf("unexpected error refreshing device: %v", err)
 			}
@@ -1725,6 +1824,177 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 			}
 			if tc.check != nil {
 				tc.check(t)
+			}
+		})
+	}
+}
+
+func TestNewDriverErrors(t *testing.T) {
+	tests := []struct {
+		name         string
+		maxGPUShares int
+		setup        func(t *testing.T, testDirs testhelpers.TestDirsType)
+		expectedErr  string
+	}{
+		{
+			// Checkpoint is not written atomically, e.g. power loss can leave it truncated.
+			name:         "corrupted prepared claims checkpoint",
+			maxGPUShares: DefaultMaxGPUShares,
+			setup: func(t *testing.T, testDirs testhelpers.TestDirsType) {
+				preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+				if err := os.WriteFile(preparedClaimsFilePath, []byte("{not json"), 0600); err != nil {
+					t.Fatalf("setup error: could not write prepared claims file: %v", err)
+				}
+			},
+			expectedErr: "failed to create new NodeState: failed to get prepared claims: failed parsing file",
+		},
+		{
+			name:         "maximum number of GPU shares over the limit",
+			maxGPUShares: device.MaxGPUSharesLimit + 1,
+			expectedErr: fmt.Sprintf("failed to create new NodeState: invalid maximum number of GPU shares: %v, it has to be between 1 and %v",
+				device.MaxGPUSharesLimit+1, device.MaxGPUSharesLimit),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+
+			config, err := newTestDriverConfig(testDirs, &GPUFlags{MaxGPUShares: tt.maxGPUShares})
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			if tt.setup != nil {
+				tt.setup(t, testDirs)
+			}
+
+			drv, err := newDriver(context.TODO(), config)
+			errorCheck(t, tt.name, tt.expectedErr, err)
+			if drv != nil {
+				t.Errorf("expected no driver on failure, got: %+v", drv)
+			}
+		})
+	}
+}
+
+//nolint:cyclop // test code
+func TestUnprepareResourceClaimsCleanup(t *testing.T) {
+	const (
+		deviceUID  = "0000-00-02-0-0x56c0"
+		pciAddress = "0000:00:02.0"
+	)
+
+	preparedClaim := ClaimPreparation{PreparedDevices: []PreparedDevice{
+		{KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request1"}, PoolName: "node1", DeviceName: deviceUID}},
+	}}
+
+	tests := []struct {
+		name string
+		// unbindWhilePrepared unbinds the device from its driver outside of the DRA driver
+		// while the claim is prepared.
+		unbindWhilePrepared bool
+		// readOnlyCheckpoint makes prepared claims checkpoint file read-only.
+		readOnlyCheckpoint bool
+		expectedErr        string
+		// expectedPreparedClaims are the prepared claims in the checkpoint file after unprepare.
+		expectedPreparedClaims ClaimPreparations
+		// expectedUnexpectedDriverHealth is the UnexpectedDriver health status of the device
+		// after unprepare, empty if it was never reported.
+		expectedUnexpectedDriverHealth string
+	}{
+		{
+			name:                           "unprepare removes unexpected driver taint",
+			unbindWhilePrepared:            true,
+			expectedErr:                    "",
+			expectedPreparedClaims:         ClaimPreparations{},
+			expectedUnexpectedDriverHealth: device.HealthHealthy,
+		},
+		{
+			name:               "checkpoint write failure is reported for the claim",
+			readOnlyCheckpoint: true,
+			expectedErr:        "could not unprepare resource: failed to write prepared claims to file: ",
+			expectedPreparedClaims: ClaimPreparations{
+				"uid1": preparedClaim,
+			},
+			expectedUnexpectedDriverHealth: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.readOnlyCheckpoint && os.Geteuid() == 0 {
+				t.Skip("read-only checkpoint file does not prevent writes by root")
+			}
+
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			t.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+
+			fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+
+			preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+			if err := WritePreparedClaimsToFile(preparedClaimsFilePath, ClaimPreparations{"uid1": preparedClaim}); err != nil {
+				t.Fatalf("setup error: could not write prepared claims to file: %v", err)
+			}
+
+			drv, err := getFakeDriver(testDirs)
+			if err != nil {
+				t.Fatalf("could not create fake driver: %v", err)
+			}
+			defer func() { _ = drv.Shutdown(context.TODO()) }()
+
+			//nolint:forcetypeassert
+			allocatable := drv.state.Allocatable.(map[string]*device.DeviceInfo)
+
+			if tt.unbindWhilePrepared {
+				recreateFakeGpu(t, testDirs, &device.DeviceInfo{
+					UID:        deviceUID,
+					PCIAddress: pciAddress,
+					Model:      "0x56c0",
+					DeviceType: device.GpuDeviceType,
+					Driver:     device.SysfsXeDriverName,
+				})
+				if _, err := drv.state.RefreshDeviceOnDriverEvent(pciAddress, ""); err != nil {
+					t.Fatalf("setup error: could not refresh device: %v", err)
+				}
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusUnexpectedDriver]; health != device.HealthUnhealthy {
+					t.Fatalf("setup error: expected prepared device to be tainted, got health status: %+v", allocatable[deviceUID].HealthStatus)
+				}
+			}
+
+			if tt.readOnlyCheckpoint {
+				if err := os.Chmod(preparedClaimsFilePath, 0400); err != nil {
+					t.Fatalf("setup error: could not make checkpoint read-only: %v", err)
+				}
+			}
+
+			response, err := drv.UnprepareResourceClaims(context.TODO(), []kubeletplugin.NamespacedObject{{UID: "uid1"}})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(response) != 1 {
+				t.Fatalf("expected response for one claim, got: %+v", response)
+			}
+			errorCheck(t, tt.name, tt.expectedErr, response["uid1"])
+
+			preparedClaims, err := readPreparedClaimsFromFile(preparedClaimsFilePath)
+			if err != nil {
+				t.Fatalf("could not read prepared claims checkpoint: %v", err)
+			}
+			if !reflect.DeepEqual(preparedClaims, tt.expectedPreparedClaims) {
+				t.Errorf("expected prepared claims %+v, got %+v", tt.expectedPreparedClaims, preparedClaims)
+			}
+
+			if health := allocatable[deviceUID].HealthStatus[device.HealthStatusUnexpectedDriver]; health != tt.expectedUnexpectedDriverHealth {
+				t.Errorf("expected %v health status %q, got: %+v", device.HealthStatusUnexpectedDriver, tt.expectedUnexpectedDriverHealth, allocatable[deviceUID].HealthStatus)
 			}
 		})
 	}

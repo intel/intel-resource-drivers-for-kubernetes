@@ -928,3 +928,74 @@ func TestDiscoverPCIDeviceSRIOV(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverPCIDeviceVFIOErrors(t *testing.T) {
+	const pciAddress = "0000:00:02.0"
+
+	removeFiles := func(names ...string) func(deviceDir string) error {
+		return func(deviceDir string) error {
+			for _, name := range names {
+				if err := os.RemoveAll(path.Join(deviceDir, name)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+
+	tests := []struct {
+		name          string
+		currentDriver string
+		iommufd       bool
+		modify        func(deviceDir string) error
+		// Messages with sysfs paths and OS errors are checked up to the path.
+		expectedErr string
+	}{
+		{
+			name:          "VFIO-bound device with unknown device ID",
+			currentDriver: device.SysfsVFIODriverName,
+			modify: func(deviceDir string) error {
+				return os.WriteFile(path.Join(deviceDir, "device"), []byte("0xffff"), 0600)
+			},
+			expectedErr: "ignoring device 0000:00:02.0 (vendorId: 0x8086, deviceId: 0xffff): unknown default driver",
+		},
+		{
+			name:          "VFIO-bound device without IOMMU group",
+			currentDriver: device.SysfsVFIODriverName,
+			modify:        removeFiles("iommu_group"),
+			expectedErr:   "failed to get IOMMU group for device 0000:00:02.0: failed to read IOMMU group link for device 0000:00:02.0: ",
+		},
+		{
+			name:          "VFIO-bound device without VFIO device on iommufd host",
+			currentDriver: device.SysfsVFIODriverName,
+			iommufd:       true,
+			modify:        removeFiles("vfio-dev"),
+			expectedErr:   "failed to get IOMMU VFIO device for PCI address 0000:00:02.0: cannot read VFIO device folder ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("could not create fake system dirs: %v", err)
+			}
+			t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+
+			createFakeVFIOTestGpu(t, testDirs, tt.currentDriver, tt.iommufd, nil)
+			deviceDir := path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)
+			if err := tt.modify(deviceDir); err != nil {
+				t.Fatalf("setup error: could not modify fake device: %v", err)
+			}
+
+			deviceInfo, err := discovery.DiscoverPCIDevice(deviceDir, testDirs.SysfsRoot)
+			if err == nil || !strings.Contains(err.Error(), tt.expectedErr) {
+				t.Errorf("expected error containing %q, got: %v", tt.expectedErr, err)
+			}
+			if deviceInfo != nil {
+				t.Errorf("expected no device info, got: %+v", deviceInfo)
+			}
+		})
+	}
+}

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path"
@@ -25,6 +26,7 @@ import (
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
 	cdihelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/cdihelpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
+	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/discovery"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/plugintesthelpers"
 )
@@ -1099,6 +1101,227 @@ func TestChangeKernelDriverErrors(t *testing.T) {
 			state := &nodeState{ManageBinding: tt.manageBinding}
 			err := state.changeKernelDriver(pciAddress, tt.driver)
 			errorCheck(t, tt.name, tt.expectedErr, err)
+		})
+	}
+}
+
+// newPrepareTestState creates fake sysfs with the given GPU and a nodeState with the discovered
+// devices. The test root is removed when the test finishes.
+func newPrepareTestState(t *testing.T, gpu *device.DeviceInfo, manageBinding bool, maxGPUShares int) (*nodeState, plugintesthelpers.TestDirsType) {
+	t.Helper()
+
+	testDirs, err := plugintesthelpers.NewTestDirs(device.DriverName)
+	if err != nil {
+		t.Fatalf("setup error: %v", err)
+	}
+	t.Cleanup(func() { plugintesthelpers.CleanupTest(t, t.Name(), testDirs.TestRoot) })
+	t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+	t.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+
+	recreateFakeGpu(t, testDirs, gpu)
+
+	detectedDevices := discovery.DiscoverDevices(testDirs.SysfsRoot, device.DefaultNamingStyle, false)
+	if _, found := detectedDevices[gpu.UID]; !found {
+		t.Fatalf("setup error: device %v not discovered: %+v", gpu.UID, detectedDevices)
+	}
+
+	preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+	state, err := newNodeState(detectedDevices, []string{testDirs.CdiRoot}, preparedClaimsFilePath, testDirs.SysfsRoot, "node1", manageBinding, false, maxGPUShares)
+	if err != nil {
+		t.Fatalf("setup error: could not create node state: %v", err)
+	}
+
+	return state, testDirs
+}
+
+//nolint:cyclop // test code
+func TestPrepareDriverBinding(t *testing.T) {
+	const deviceUID = "0000-00-02-0-0x56c0"
+	const pciAddress = "0000:00:02.0"
+
+	drmBoundGpu := &device.DeviceInfo{
+		UID: deviceUID, PCIAddress: pciAddress, Model: "0x56c0", DeviceType: device.GpuDeviceType,
+		CardName: "card0", RenderDName: "renderD128", MEIName: "mei0",
+		Driver: device.SysfsXeDriverName, CurrentDriver: device.SysfsXeDriverName,
+	}
+	vfioBoundGpu := &device.DeviceInfo{
+		UID: deviceUID, PCIAddress: pciAddress, Model: "0x56c0", DeviceType: device.GpuDeviceType,
+		VFIODevice: "vfio0", IOMMUGroup: "15",
+		Driver: device.SysfsI915DriverName, CurrentDriver: device.SysfsVFIODriverName,
+	}
+
+	gpuClaim := func(adminAccess bool) *resourcev1.ResourceClaim {
+		return plugintesthelpers.NewClaim("ns", "claim", "uid1", "request1", device.DriverName, "node1", device.DriverName, []string{deviceUID}, adminAccess)
+	}
+	vfioClaim := plugintesthelpers.NewClaim("ns", "claim", "uid1", "request1", device.DriverName, "node1", device.VFIODeviceClassName, []string{deviceUID}, false)
+	shareA := types.UID("share-a")
+	sharedVFIOClaim := vfioClaim.DeepCopy()
+	sharedVFIOClaim.Status.Allocation.Devices.Results[0].ShareID = ptr.To(types.UID("share-b"))
+
+	pciBusID := pciAddress
+	pcieRoot := "pci0000:00"
+
+	tests := []struct {
+		name          string
+		gpu           *device.DeviceInfo
+		manageBinding bool
+		// maxGPUShares defaults to DefaultMaxGPUShares (no sharing) when not set.
+		maxGPUShares    int
+		unloadedDrivers []string
+		// readOnlyCheckpoint makes prepared claims checkpoint file read-only.
+		readOnlyCheckpoint bool
+		preparedClaims     ClaimPreparations
+		claim              *resourcev1.ResourceClaim
+		expectedErr        string
+		expectedPublish    bool
+		expectedTaint      bool
+		// expectedPreparedDevices are the devices of the claim in the checkpoint file,
+		// nil if the claim is not expected to be in the checkpoint.
+		expectedPreparedDevices []PreparedDevice
+	}{
+		{
+			name:            "VFIO request fails when driver binding management is disabled",
+			gpu:             drmBoundGpu,
+			claim:           vfioClaim,
+			expectedErr:     "failed to prepare VFIO device 0000:00:02.0: failed to change driver for device 0000:00:02.0: driver binding management is disabled",
+			expectedPublish: true,
+			expectedTaint:   true,
+		},
+		{
+			name:            "VFIO request fails when no VFIO kernel module is loaded",
+			gpu:             drmBoundGpu,
+			manageBinding:   true,
+			unloadedDrivers: []string{device.SysfsXeVFIODriverName, device.SysfsVFIODriverName},
+			claim:           vfioClaim,
+			expectedErr:     "failed to prepare VFIO device 0000:00:02.0: failed to deduce target VFIO driver for device 0000:00:02.0: no suitable kernel module is available",
+		},
+		{
+			name:            "GPU request fails when driver binding management is disabled",
+			gpu:             vfioBoundGpu,
+			claim:           gpuClaim(false),
+			expectedErr:     "failed to prepare DRM device 0000:00:02.0: failed to change driver for device 0000:00:02.0: driver binding management is disabled",
+			expectedPublish: true,
+			expectedTaint:   true,
+		},
+		{
+			name:            "GPU request fails when no GPU kernel module is loaded",
+			gpu:             vfioBoundGpu,
+			manageBinding:   true,
+			unloadedDrivers: []string{device.SysfsI915DriverName, device.SysfsXeDriverName},
+			claim:           gpuClaim(false),
+			expectedErr:     "failed to prepare DRM device 0000:00:02.0: kernel module i915 is not loaded",
+		},
+		{
+			name:            "admin access GPU request is prepared despite failed driver change",
+			gpu:             vfioBoundGpu,
+			claim:           gpuClaim(true),
+			expectedPublish: true,
+			expectedTaint:   true,
+			expectedPreparedDevices: []PreparedDevice{
+				{
+					AdminAccess: true,
+					KubeletpluginDevice: kubeletplugin.Device{
+						Requests:     []string{"request1"},
+						PoolName:     "node1",
+						DeviceName:   deviceUID,
+						CDIDeviceIDs: []string{"intel.com/gpu=" + deviceUID},
+						Metadata: &kubeletplugin.DeviceMetadata{Attributes: map[string]resourcev1.DeviceAttribute{
+							"resource.kubernetes.io/pciBusID": {StringValue: &pciBusID},
+							"resource.kubernetes.io/pcieRoot": {StringValue: &pcieRoot},
+						}},
+					},
+				},
+			},
+		},
+		{
+			name: "admin access request skips VFIO-bound device used exclusively by another claim",
+			gpu:  vfioBoundGpu,
+			preparedClaims: ClaimPreparations{
+				"uid0": {PreparedDevices: []PreparedDevice{
+					{KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request0"}, PoolName: "node1", DeviceName: deviceUID}},
+				}},
+			},
+			claim:                   gpuClaim(true),
+			expectedPreparedDevices: []PreparedDevice{},
+		},
+		{
+			name:          "VFIO request for GPU shared with another claim is rejected",
+			gpu:           drmBoundGpu,
+			manageBinding: true,
+			maxGPUShares:  4,
+			preparedClaims: ClaimPreparations{
+				"uid0": {PreparedDevices: []PreparedDevice{
+					{KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request0"}, PoolName: "node1", DeviceName: deviceUID, ShareID: &shareA}},
+				}},
+			},
+			claim:       sharedVFIOClaim,
+			expectedErr: "device 0000-00-02-0-0x56c0 (pool node1) is shared with another claim and cannot be re-bound to the kernel driver that device class gpu-vfio.intel.com needs",
+		},
+		{
+			name:        "request for device that is not allocatable fails",
+			gpu:         drmBoundGpu,
+			claim:       plugintesthelpers.NewClaim("ns", "claim", "uid1", "request1", device.DriverName, "node1", device.DriverName, []string{"0000-00-09-0-0x56c0"}, false),
+			expectedErr: "could not find allocatable device 0000-00-09-0-0x56c0 (pool node1)",
+		},
+		{
+			name:               "checkpoint write failure fails the request",
+			gpu:                drmBoundGpu,
+			readOnlyCheckpoint: true,
+			claim:              gpuClaim(false),
+			expectedErr:        "failed to write prepared claims to file: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.readOnlyCheckpoint && os.Geteuid() == 0 {
+				t.Skip("read-only checkpoint file does not prevent writes by root")
+			}
+
+			maxGPUShares := tt.maxGPUShares
+			if maxGPUShares == 0 {
+				maxGPUShares = DefaultMaxGPUShares
+			}
+			state, testDirs := newPrepareTestState(t, tt.gpu, tt.manageBinding, maxGPUShares)
+
+			for uid, preparation := range tt.preparedClaims {
+				state.Prepared[uid] = preparation
+			}
+			for _, driver := range tt.unloadedDrivers {
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, "bus/pci/drivers", driver)); err != nil {
+					t.Fatalf("setup error: could not remove fake driver dir: %v", err)
+				}
+			}
+			if tt.readOnlyCheckpoint {
+				if err := os.Chmod(state.PreparedClaimsFilePath, 0400); err != nil {
+					t.Fatalf("setup error: could not make checkpoint read-only: %v", err)
+				}
+			}
+
+			needToPublish, result := state.Prepare(context.TODO(), tt.claim)
+			errorCheck(t, tt.name, tt.expectedErr, result.Err)
+			if needToPublish != tt.expectedPublish {
+				t.Errorf("expected ResourceSlice publishing needed %v, got %v", tt.expectedPublish, needToPublish)
+			}
+
+			//nolint:forcetypeassert
+			allocatable := state.Allocatable.(map[string]*device.DeviceInfo)
+			tainted := allocatable[deviceUID].HealthStatus[device.DriverChangeFailed] == device.HealthUnhealthy
+			if tainted != tt.expectedTaint {
+				t.Errorf("expected %v taint %v, got health status: %+v", device.DriverChangeFailed, tt.expectedTaint, allocatable[deviceUID].HealthStatus)
+			}
+
+			preparedClaims, err := readPreparedClaimsFromFile(state.PreparedClaimsFilePath)
+			if err != nil {
+				t.Fatalf("could not read prepared claims checkpoint: %v", err)
+			}
+			preparation, prepared := preparedClaims[tt.claim.UID]
+			if prepared != (tt.expectedPreparedDevices != nil) {
+				t.Fatalf("expected claim in checkpoint %v, got %v", tt.expectedPreparedDevices != nil, prepared)
+			}
+			if prepared && !reflect.DeepEqual(preparation.PreparedDevices, tt.expectedPreparedDevices) {
+				t.Errorf("expected prepared devices %+v, got %+v", tt.expectedPreparedDevices, preparation.PreparedDevices)
+			}
 		})
 	}
 }
