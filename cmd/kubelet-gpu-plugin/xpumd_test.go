@@ -17,6 +17,7 @@ import (
 
 	xpumapi "github.com/intel/xpumanager/xpumd/exporter/intelxpuinfo/api/deviceinfo/v1alpha1"
 	"google.golang.org/grpc"
+	drahealth "k8s.io/kubelet/pkg/apis/dra-health/v1"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
 	gpudevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
@@ -63,16 +64,21 @@ func newXPUMDTestDriver(t *testing.T) (*driver, string) {
 
 // WARNING: THIS IS A STATEFUL TEST - THE DRIVER IS _NOT_ CREATED PER TEST CASE,
 // INSTEAD IT IS CREATED ONCE BEFORE THE TEST LOOP, AND EVERY NEXT TEST CASE MUTATES
-// THE SAME DRIVER STATE.
+// THE SAME DRIVER STATE. EACH TEST CASE EXPECTS THE DEVICE STATE LEFT BY THE PREVIOUS
+// ONE, E.G. WHETHER AN UPDATE CHANGES ANYTHING AND REQUIRES PUBLISHING.
 func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 	drv, _ := newXPUMDTestDriver(t)
 
 	//nolint:forcetypeassert // We want the code to panic if our assumption turns out to be wrong.
 	allocatable := drv.state.Allocatable.(map[string]*gpudevice.DeviceInfo)
-	dev, found := allocatable[xpumdTestDeviceUID]
-	if !found {
+	if _, found := allocatable[xpumdTestDeviceUID]; !found {
 		t.Fatalf("device %v not found in allocatable", xpumdTestDeviceUID)
 	}
+
+	// Health updates are broadcast to the health streams only when the device changed,
+	// together with publishing the ResourceSlice.
+	healthUpdates := make(chan *drahealth.NodeWatchResourcesResponse, 1)
+	drv.registerHealthStream(healthUpdates)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -82,6 +88,7 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 		updates             []*xpumapi.DeviceHealth
 		ignoreHealthWarning bool
 		expectedHealth      string
+		expectedUpdate      bool // if true, the update changes the device and is published
 		missingDevice       bool // if true, the device should not be in allocatable
 	}{
 		{
@@ -116,6 +123,7 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			},
 			ignoreHealthWarning: false,
 			expectedHealth:      "Healthy",
+			expectedUpdate:      true,
 		},
 		{
 			name: "Repeated full device update with healthy status, no changes",
@@ -149,6 +157,7 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			},
 			ignoreHealthWarning: false,
 			expectedHealth:      "Healthy",
+			expectedUpdate:      false,
 		},
 		{
 			name: "One device full update with unhealthy status",
@@ -182,6 +191,7 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			},
 			ignoreHealthWarning: false,
 			expectedHealth:      "Unhealthy",
+			expectedUpdate:      true,
 		},
 		{
 			// TODO: implement rediscovery. For now this just triggers error log message from the driver.
@@ -205,18 +215,27 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			},
 			ignoreHealthWarning: false,
 			expectedHealth:      "Unhealthy",
+			expectedUpdate:      false,
 			missingDevice:       true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Reset device to healthy state before each test.
-			dev.HealthStatus = map[string]string{}
-
 			// Set the driver's ignoreHealthWarning setting.
 			drv.ignoreHealthWarning = tt.ignoreHealthWarning
 			drv.ConsumeXPUMDDeviceDetails(ctx, tt.updates)
+
+			select {
+			case <-healthUpdates:
+				if !tt.expectedUpdate {
+					t.Error("expected no health update for an update without changes")
+				}
+			default:
+				if tt.expectedUpdate {
+					t.Error("expected health update to be broadcast")
+				}
+			}
 
 			// Check drv.state.Allocatable has been updated with the new health and memory info.
 			updatedDev, exists := allocatable[xpumdTestDeviceUID]
