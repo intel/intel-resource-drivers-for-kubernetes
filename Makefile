@@ -15,9 +15,9 @@ GOPATH ?= $(shell go env GOPATH)
 GOBIN ?= $(GOPATH)/bin
 export GOPATH GOBIN GO111MODULE
 
-GIT_COMMIT = $(shell git rev-parse HEAD)
+GIT_COMMIT = $(shell git rev-parse HEAD 2>/dev/null|| echo unknown)
 BUILD_DATE = $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
-GIT_BRANCH ?= $(shell git branch --show-current)
+GIT_BRANCH ?= $(shell git branch --show-current 2>/dev/null || echo unknown)
 
 TEST_IMAGE ?= gaudi-dra-driver-test-image:latest
 
