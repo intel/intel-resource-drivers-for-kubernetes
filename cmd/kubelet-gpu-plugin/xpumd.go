@@ -161,7 +161,7 @@ func decodeFirmwareVersion(version string) string {
 	sanitizedVersion := strings.ReplaceAll(version, "%15", "")
 	decoded, err := url.QueryUnescape(sanitizedVersion)
 	if err != nil {
-		klog.V(5).Infof("xpumd-client: could not URL-decode firmware version %q: %v", version, err)
+		klog.Warningf("xpumd-client: could not URL-decode firmware version %q: %v", version, err)
 		// Use original version string, just in case it got mangled by %15 hack above.
 		return strings.ReplaceAll(version, "+", " ")
 	}
