@@ -92,6 +92,35 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 		missingDevice       bool // if true, the device should not be in allocatable
 	}{
 		{
+			name: "One device, only health update with healthy status",
+			updates: []*xpumapi.DeviceHealth{
+				{
+					Info: &xpumapi.DeviceInformation{
+						Pci: &xpumapi.PciInfo{
+							Bdf:      "0000:00:02.0",
+							DeviceId: "56c0",
+						},
+						Model:  "Intel Arc A770",
+						Memory: []*xpumapi.MemoryInfo{},
+						Firmwares: []*xpumapi.FirmwareInfo{
+							{Name: "gfx_data", Version: "Major+%3A+203%2C+OEM+Manufacturing+Data+%3A+5%2C+Major+VCN+%3A+0"},
+							{Name: "fantable", Version: "0.0.0.0"},
+							{Name: "vrconfig", Version: "0.0.0.0"},
+						},
+					},
+					Health: []*xpumapi.HealthStatus{
+						{Name: "frequency", Severity: xpumapi.SeverityLevel_SEVERITY_LEVEL_OK, Reason: "ok"},
+						{Name: "memory", Reason: "unknown"},
+						{Name: "temperature.core.gpu", Severity: xpumapi.SeverityLevel_SEVERITY_LEVEL_OK, Reason: "ok"},
+						{Name: "temperature.memory.memory", Severity: xpumapi.SeverityLevel_SEVERITY_LEVEL_OK, Reason: "ok"},
+					},
+				},
+			},
+			ignoreHealthWarning: false,
+			expectedHealth:      "Healthy",
+			expectedUpdate:      true,
+		},
+		{
 			name: "One device full update with healthy status",
 			updates: []*xpumapi.DeviceHealth{
 				{
@@ -249,7 +278,10 @@ func TestConsumeXPUMDDeviceDetails(t *testing.T) {
 			if updatedDev.Health() != tt.expectedHealth {
 				t.Errorf("expected health %s, got %s", tt.expectedHealth, updatedDev.Health())
 			}
-			expectedMemoryMiB := tt.updates[0].Info.Memory[0].Size / (1024 * 1024)
+			expectedMemoryMiB := uint64(0)
+			if len(tt.updates[0].Info.Memory) > 0 {
+				expectedMemoryMiB = tt.updates[0].Info.Memory[0].Size / (1024 * 1024)
+			}
 			if updatedDev.MemoryMiB != expectedMemoryMiB {
 				t.Errorf("expected MemoryMiB %d, got %d", expectedMemoryMiB, updatedDev.MemoryMiB)
 			}
