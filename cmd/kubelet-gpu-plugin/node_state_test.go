@@ -618,6 +618,43 @@ func TestGetRequestDeviceClassNameFromClaim(t *testing.T) {
 	}
 }
 
+func TestDeviceMetadataAttributes(t *testing.T) {
+	pciAddress := "0000:03:00.0"
+	pciRoot := "pci0000:00"
+
+	testcases := []struct {
+		name     string
+		gpu      *device.DeviceInfo
+		expected map[string]resourcev1.DeviceAttribute
+	}{
+		{
+			name: "PCIe root detected",
+			gpu:  &device.DeviceInfo{PCIAddress: pciAddress, PCIRoot: pciRoot},
+			expected: map[string]resourcev1.DeviceAttribute{
+				"resource.kubernetes.io/pciBusID": {StringValue: &pciAddress},
+				"resource.kubernetes.io/pcieRoot": {StringValue: &pciRoot},
+			},
+		},
+		{
+			name: "PCIe root unknown",
+			gpu:  &device.DeviceInfo{PCIAddress: pciAddress},
+			expected: map[string]resourcev1.DeviceAttribute{
+				"resource.kubernetes.io/pciBusID": {StringValue: &pciAddress},
+			},
+		},
+	}
+
+	for _, testcase := range testcases {
+		t.Run(testcase.name, func(t *testing.T) {
+			got := deviceMetadataAttributes(testcase.gpu)
+
+			if !reflect.DeepEqual(testcase.expected, got) {
+				t.Errorf("expected attributes %v, got %v", testcase.expected, got)
+			}
+		})
+	}
+}
+
 // newFakeSysfsWithGpu creates fake sysfs with a single xe-bound GPU, points the sysfs root env
 // var to it, and returns the test dirs. The caller is expected to cleanup the test root.
 func newFakeSysfsWithGpu(t *testing.T, pciAddress string) plugintesthelpers.TestDirsType {

@@ -298,11 +298,7 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 				DeviceName:   allocatedDevice.Device,
 				CDIDeviceIDs: deviceCDINames(allocatableDevice, adminAccess),
 				Metadata: &kubeletplugin.DeviceMetadata{
-					Attributes: map[string]resourcev1.DeviceAttribute{
-						string(deviceattribute.StandardDeviceAttributePCIBusID): {
-							StringValue: &allocatableDevice.PCIAddress,
-						},
-					},
+					Attributes: deviceMetadataAttributes(allocatableDevice),
 				},
 			},
 			AdminAccess: adminAccess,
@@ -323,6 +319,22 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 	prepareResult = s.Prepared[claim.UID].PrepareResult()
 
 	return
+}
+
+func deviceMetadataAttributes(allocatableDevice *device.DeviceInfo) map[string]resourcev1.DeviceAttribute {
+	attributes := map[string]resourcev1.DeviceAttribute{
+		string(deviceattribute.StandardDeviceAttributePCIBusID): {
+			StringValue: &allocatableDevice.PCIAddress,
+		},
+	}
+
+	if allocatableDevice.PCIRoot != "" {
+		attributes[string(deviceattribute.StandardDeviceAttributePCIeRoot)] = resourcev1.DeviceAttribute{
+			StringValue: &allocatableDevice.PCIRoot,
+		}
+	}
+
+	return attributes
 }
 
 // deviceCDINames returns the names of the CDI devices that the kubelet should inject into the
