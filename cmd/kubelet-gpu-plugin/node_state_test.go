@@ -7,6 +7,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path"
 	"reflect"
@@ -14,9 +15,11 @@ import (
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+	"k8s.io/utils/ptr"
 	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
@@ -292,12 +295,167 @@ func TestGetResourcesTaintsUnsupportedHealth(t *testing.T) {
 	}
 }
 
-func TestIsDeviceUsedExclusivelyAlready(t *testing.T) {
+// TestGetResourceCapacity checks the capacity reported for a GPU,
+// and that sharing request policies are added only when sharing is enabled.
+//
+//nolint:cyclop
+func TestGetResourcesCapacity(t *testing.T) {
+	newState := func(maxGPUShares int) *nodeState {
+		return &nodeState{
+			Allocatable: map[string]*device.DeviceInfo{
+				"gpu": {
+					UID:        "gpu",
+					MemoryMiB:  16384,
+					Millicores: device.MaxMillicores,
+					DeviceType: device.GpuDeviceType,
+				},
+				"vf": {
+					UID:        "vf",
+					MemoryMiB:  8192,
+					Millicores: 500,
+					DeviceType: device.VfDeviceType,
+				},
+				"gpu-without-memory": {
+					UID:        "gpu-without-memory",
+					Millicores: device.MaxMillicores,
+					DeviceType: device.GpuDeviceType,
+				},
+				"gpu-vfio": {
+					UID:           "gpu-vfio",
+					MemoryMiB:     16384,
+					Millicores:    device.MaxMillicores,
+					DeviceType:    device.GpuDeviceType,
+					CurrentDriver: device.SysfsXeVFIODriverName,
+				},
+			},
+			NodeName:      "test-node",
+			ManageBinding: true,
+			MaxGPUShares:  maxGPUShares,
+		}
+	}
+
+	type expectedCapacity struct {
+		memory    string
+		cores     int64
+		minMemory string
+		minCores  int64
+	}
+
+	testcases := []struct {
+		name         string
+		maxGPUShares int
+		expected     map[string]expectedCapacity
+	}{
+		{
+			name:         "sharing disabled",
+			maxGPUShares: 1,
+			expected: map[string]expectedCapacity{
+				"gpu":                {memory: "16384Mi", cores: 1000},
+				"vf":                 {memory: "8192Mi", cores: 500},
+				"gpu-without-memory": {memory: "0", cores: 1000},
+				"gpu-vfio":           {memory: "0", cores: 0},
+			},
+		},
+		{
+			name:         "four shares per device",
+			maxGPUShares: 4,
+			expected: map[string]expectedCapacity{
+				"gpu":                {memory: "16384Mi", cores: 1000, minMemory: "4096Mi", minCores: 250},
+				"vf":                 {memory: "8192Mi", cores: 500, minMemory: "2048Mi", minCores: 125},
+				"gpu-without-memory": {memory: "0", cores: 1000, minCores: 250},
+				"gpu-vfio":           {memory: "0", cores: 0},
+			},
+		},
+		{
+			name:         "largest allowed number of shares",
+			maxGPUShares: device.MaxGPUSharesLimit,
+			expected: map[string]expectedCapacity{
+				"gpu":                {memory: "16384Mi", cores: 1000, minMemory: "1024Mi", minCores: 62},
+				"vf":                 {memory: "8192Mi", cores: 500, minMemory: "512Mi", minCores: 31},
+				"gpu-without-memory": {memory: "0", cores: 1000, minCores: 62},
+				"gpu-vfio":           {memory: "0", cores: 0},
+			},
+		},
+	}
+
+	for _, testcase := range testcases {
+		t.Run(testcase.name, func(t *testing.T) {
+			devices := newState(testcase.maxGPUShares).GetResources().Pools["test-node"].Slices[0].Devices
+			if len(devices) != len(testcase.expected) {
+				t.Fatalf("expected %d devices, got %d", len(testcase.expected), len(devices))
+			}
+
+			for _, dev := range devices {
+				expected, found := testcase.expected[dev.Name]
+				if !found {
+					t.Fatalf("unexpected device %v", dev.Name)
+				}
+
+				// A device is only shareable when it has a policy telling how much of its
+				// capacity a claim consumes.
+				shareable := expected.minCores != 0
+				if ptr.Deref(dev.AllowMultipleAllocations, false) != shareable {
+					t.Errorf("device %v: expected allowMultipleAllocations=%v, got %v",
+						dev.Name, shareable, dev.AllowMultipleAllocations)
+				}
+
+				checkCapacity(t, dev.Name, "memory", dev.Capacity["memory"], expected.memory, expected.minMemory)
+				checkCapacity(t, dev.Name, "millicores", dev.Capacity["millicores"],
+					fmt.Sprintf("%v", expected.cores), fmt.Sprintf("%v", expected.minCores))
+			}
+		})
+	}
+}
+
+// checkCapacity verifies one announced capacity: its amount, and the smallest share of it a claim
+// can request. An expected minimum of zero means that no request policy is expected.
+func checkCapacity(t *testing.T, deviceName, capacityName string,
+	got resourcev1.DeviceCapacity, expectedValue, expectedMin string) {
+	t.Helper()
+
+	if expected := resource.MustParse(expectedValue); got.Value.Cmp(expected) != 0 {
+		t.Errorf("device %v: expected %v capacity %v, got %v", deviceName, capacityName, &expected, &got.Value)
+	}
+
+	if expectedMin == "" || expectedMin == "0" {
+		if got.RequestPolicy != nil {
+			t.Errorf("device %v: expected no %v request policy, got %+v", deviceName, capacityName, got.RequestPolicy)
+		}
+
+		return
+	}
+
+	if got.RequestPolicy == nil || got.RequestPolicy.Default == nil || got.RequestPolicy.ValidRange == nil {
+		t.Fatalf("device %v: expected a %v request policy with a default and a range, got %+v",
+			deviceName, capacityName, got.RequestPolicy)
+	}
+
+	// A claim that does not request the capacity consumes all of it and gets the device for its
+	// exclusive use.
+	if got.RequestPolicy.Default.Cmp(got.Value) != 0 {
+		t.Errorf("device %v: expected %v request policy to default to the whole capacity %v, got %v",
+			deviceName, capacityName, &got.Value, got.RequestPolicy.Default)
+	}
+
+	if expected := resource.MustParse(expectedMin); got.RequestPolicy.ValidRange.Min.Cmp(expected) != 0 {
+		t.Errorf("device %v: expected smallest %v share of %v, got %v",
+			deviceName, capacityName, &expected, got.RequestPolicy.ValidRange.Min)
+	}
+}
+
+func TestIsDeviceShareUsedAlready(t *testing.T) {
+	shareA := types.UID("00000000-0000-0000-0000-00000000000a")
+	shareB := types.UID("00000000-0000-0000-0000-00000000000b")
+
 	state := &nodeState{
 		Allocatable: map[string]*device.DeviceInfo{
 			"gpu-prepared": {
 				UID:        "gpu-prepared",
 				PCIAddress: "0000:00:02.0",
+			},
+			"gpu-shared": {
+				UID:        "gpu-shared",
+				PCIAddress: "0000:00:05.0",
 			},
 			"gpu-being-prepared": {
 				UID:        "gpu-being-prepared",
@@ -344,6 +502,17 @@ func TestIsDeviceUsedExclusivelyAlready(t *testing.T) {
 					},
 				},
 			},
+			"claim-3": {
+				PreparedDevices: []PreparedDevice{
+					{
+						KubeletpluginDevice: kubeletplugin.Device{
+							DeviceName: "gpu-shared",
+							PoolName:   "pool0",
+							ShareID:    &shareA,
+						},
+					},
+				},
+			},
 		},
 	}
 
@@ -353,6 +522,7 @@ func TestIsDeviceUsedExclusivelyAlready(t *testing.T) {
 		expected    bool
 		expectError bool
 		claimUid    types.UID
+		shareID     *types.UID
 	}{
 		{
 			name:     "prepared device",
@@ -384,14 +554,48 @@ func TestIsDeviceUsedExclusivelyAlready(t *testing.T) {
 			claimUid: "claim-new",
 			expected: false, // AdminAccess devices should not be considered prepared for exclusivity checks.
 		},
+		{
+			name:     "share of an exclusively prepared device",
+			uid:      "gpu-prepared",
+			claimUid: "claim-x",
+			shareID:  &shareB,
+			expected: false,
+		},
+		{
+			name:     "another share of a shared device",
+			uid:      "gpu-shared",
+			claimUid: "claim-x",
+			shareID:  &shareB,
+			expected: false,
+		},
+		{
+			name:     "share of a shared device prepared for another claim",
+			uid:      "gpu-shared",
+			claimUid: "claim-x",
+			shareID:  &shareA,
+			expected: true, // Stale preparation, e.g. left over from a force-deleted claim.
+		},
+		{
+			name:     "shared device requested as a whole",
+			uid:      "gpu-shared",
+			claimUid: "claim-x",
+			expected: true,
+		},
+		{
+			name:     "share of a device prepared for the same claim",
+			uid:      "gpu-shared",
+			claimUid: "claim-3",
+			shareID:  &shareA,
+			expected: false,
+		},
 	}
 
 	for _, testcase := range testcases {
 		t.Run(testcase.name, func(t *testing.T) {
-			got := state.isDeviceUsedExclusivelyAlready(testcase.uid, "pool0", testcase.claimUid)
+			got := state.isDeviceShareUsedAlready(testcase.uid, "pool0", testcase.shareID, testcase.claimUid)
 
 			if got != testcase.expected {
-				t.Fatalf("expected IsDeviceUsedExclusivelyAlready()=%v, got %v", testcase.expected, got)
+				t.Fatalf("expected isDeviceShareUsedAlready()=%v, got %v", testcase.expected, got)
 			}
 		})
 	}

@@ -22,6 +22,7 @@ sudo -E kubeadm init --config hack/clusterconfig.yaml
 | DRAResourceClaimDeviceStatus | apiserver | [KEP-4817 link](https://github.com/kubernetes/enhancements/blob/master/keps/sig-node/4817-resource-claim-device-status) | Adds DRA devices' status to the ResourceClaim status. |
 | ResourceHealthStatus | apiserver, kubelet | [KEP-4680 link](https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/4680-add-resource-health-to-pod-status) | Adds DRA devices' status to the Pod status. |
 | DRAPrioritizedList | apiserver, scheduler. controller-manager | [KEP-4816 link](https://github.com/kubernetes/enhancements/blob/master/keps/sig-scheduling/4816-dra-prioritized-list/README.md#feature-enablement-and-rollback) | Allows requesting alternatives for device request. |
+| DRAConsumableCapacity | apiserver, scheduler | [KEP-5075 link](https://github.com/kubernetes/enhancements/blob/master/keps/sig-scheduling/5075-dra-consumable-capacity) | Allows several ResourceClaims to share one device by consuming parts of its capacity, used for [GPU sharing](gpu/USAGE.md#sharing-a-gpu-between-pods). Enabled by default since K8s v1.36. |
 
 
 ## Enable CDI in older versions of Containerd 1.7.X

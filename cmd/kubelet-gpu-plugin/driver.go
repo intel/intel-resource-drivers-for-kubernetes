@@ -92,7 +92,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 	}
 
 	klog.V(3).Info("Creating new NodeState")
-	driver.state, err = newNodeState(detectedDevices, config.CommonFlags.CDIRoots, driver.state.PreparedClaimsFilePath, driver.state.SysfsRoot, driver.state.NodeName, gpuFlags.ManageBinding, gpuFlags.SkipVFIOLegacy)
+	driver.state, err = newNodeState(detectedDevices, config.CommonFlags.CDIRoots, driver.state.PreparedClaimsFilePath, driver.state.SysfsRoot, driver.state.NodeName, gpuFlags.ManageBinding, gpuFlags.SkipVFIOLegacy, gpuFlags.MaxGPUShares)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new NodeState: %v", err)
 	}

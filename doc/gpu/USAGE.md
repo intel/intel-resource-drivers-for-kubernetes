@@ -393,6 +393,41 @@ spec:
               expression: device.capacity["gpu.intel.com"].memory.compareTo(quantity("16Gi")) >= 0
 ```
 
+### Sharing a GPU between Pods
+
+A GPU can be used by several Pods at the same time by time-slicing it. Every workload gets access to the whole GPU.
+Sharing is off by default. To enable it, start the driver with '--max-gpu-shares' set to the maximum number of ResourceClaims that may share a single GPU.
+
+```bash
+helm install ... --set kubeletPlugin.sharing.maxShares=4
+```
+
+This makes the driver announce its GPUs as devices that allow multiple allocations, where the
+`millicores` capacity is what the claims consume: 1000 millicores is a whole GPU, and with 
+`maxShares=4` the smallest share a claim can get is 250 millicores. It requires the
+`DRAConsumableCapacity` [feature gate](../CLUSTER_SETUP.md#useful-and-required-featuregates),
+which is enabled by default since K8s v1.36.
+
+A claim that does not request `millicores` consumes all of them and gets the GPU for its exclusive
+use, so existing ResourceClaims keep working as before, and sharing is requested:
+
+```yaml
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: shared-gpu
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.intel.com
+          capacity:
+            requests:
+              millicores: 250
+```
+
 ## GPU monitor deployment
 
 GPU monitor deployment ResourceClaim must specify `allocationMode: All` and `adminAccess: true` in `requests` (see [Monitor pod example](../../deployments/gpu/examples/monitor-pod-inline.yaml).

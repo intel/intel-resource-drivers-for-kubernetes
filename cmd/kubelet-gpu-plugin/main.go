@@ -24,6 +24,7 @@ const (
 	HealthcheckPortDefault         = 51516
 	DefaultManageBinding           = true
 	DefaultSkipVFIOLegacy          = false
+	DefaultMaxGPUShares            = 1
 )
 
 type GPUFlags struct {
@@ -34,6 +35,7 @@ type GPUFlags struct {
 	XPUMDSocketFilePath string
 	ManageBinding       bool
 	SkipVFIOLegacy      bool
+	MaxGPUShares        int
 }
 
 func main() {
@@ -94,6 +96,13 @@ func main() {
 			Value:       DefaultSkipVFIOLegacy,
 			Destination: &gpuFlags.SkipVFIOLegacy,
 			EnvVars:     []string{"SKIP_VFIO_LEGACY"},
+		},
+		&cli.IntFlag{
+			Name:        "max-gpu-shares",
+			Usage:       "Maximum number of ResourceClaims that can share a GPU. Requires the DRAConsumableCapacity feature gate.",
+			Value:       DefaultMaxGPUShares,
+			Destination: &gpuFlags.MaxGPUShares,
+			EnvVars:     []string{"MAX_GPU_SHARES"},
 		},
 	}
 

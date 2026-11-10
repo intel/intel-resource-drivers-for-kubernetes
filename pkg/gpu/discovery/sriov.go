@@ -49,7 +49,7 @@ func detectSRIOV(newDeviceInfo *device.DeviceInfo, sysfsDevicesDir string, devic
 		parentUID := helpers.DeviceUIDFromPCIinfo(parentPCIAddress, deviceID)
 
 		newDeviceInfo.VFIndex = vfIdx
-		newDeviceInfo.Millicores = initialMillicores
+		newDeviceInfo.Millicores = device.MaxMillicores
 		newDeviceInfo.ParentUID = parentUID
 		newDeviceInfo.DeviceType = device.VfDeviceType
 		klog.V(5).Infof("physfn OK, device %v is a VF from %v", newDeviceInfo.UID, newDeviceInfo.ParentUID)

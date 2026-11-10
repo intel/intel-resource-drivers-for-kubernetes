@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	inf "gopkg.in/inf.v0"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,9 +43,10 @@ type nodeState struct {
 	SysfsRoot              string
 	ManageBinding          bool
 	SkipVFIOLegacy         bool
+	MaxGPUShares           int
 }
 
-func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoots []string, preparedClaimFilePath, sysfsRoot, nodeName string, manageBinding, skipVFIOLegacy bool) (*nodeState, error) {
+func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoots []string, preparedClaimFilePath, sysfsRoot, nodeName string, manageBinding, skipVFIOLegacy bool, maxGPUShares int) (*nodeState, error) {
 	for ddev := range detectedDevices {
 		klog.V(3).Infof("new device: %+v", ddev)
 	}
@@ -76,6 +76,10 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoots []stri
 		return nil, fmt.Errorf("failed to get prepared claims: %v", err)
 	}
 
+	if maxGPUShares < 1 || maxGPUShares > device.MaxGPUSharesLimit {
+		return nil, fmt.Errorf("invalid maximum number of GPU shares: %v, it has to be between 1 and %v", maxGPUShares, device.MaxGPUSharesLimit)
+	}
+
 	klog.V(5).Info("Creating NodeState")
 	state := nodeState{
 		CdiCache:               cdiCache,
@@ -86,6 +90,7 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoots []stri
 		NodeName:               nodeName,
 		ManageBinding:          manageBinding,
 		SkipVFIOLegacy:         skipVFIOLegacy,
+		MaxGPUShares:           maxGPUShares,
 	}
 
 	allocatableDevices, ok := state.Allocatable.(map[string]*device.DeviceInfo)
@@ -151,10 +156,11 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 					StringValue: &gpu.PCIAddress,
 				},
 			},
-			Capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
-				"memory":     {Value: resource.MustParse(fmt.Sprintf("%vMi", gpu.MemoryMiB))},
-				"millicores": {Value: *resource.NewDecimalQuantity(*inf.NewDec(int64(1000), inf.Scale(0)), resource.DecimalSI)},
-			},
+			Capacity: s.deviceCapacity(gpu),
+		}
+
+		if s.MaxGPUShares > 1 && !gpu.IsVFIOBound() {
+			newDevice.AllowMultipleAllocations = ptr.To(true)
 		}
 
 		// pciRoot Device.DeviceAttribute is deprecated: will be removed in 1.0.0 release, use resource.kubernetes.io/pcieRoot'.
@@ -223,6 +229,43 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 		s.NodeName: {Slices: []resourceslice.Slice{{Devices: devices}}}}}
 }
 
+// deviceCapacity returns the capacity of a GPU or of a VF for the ResourceSlice. When GPU sharing
+// is enabled, the capacities also get a request policy that tells the scheduler how much of them a
+// single claim consumes.
+func (s *nodeState) deviceCapacity(gpu *device.DeviceInfo) map[resourcev1.QualifiedName]resourcev1.DeviceCapacity {
+
+	memory := resourcev1.DeviceCapacity{Value: *resource.NewQuantity(0, resource.BinarySI)}
+	cores := resourcev1.DeviceCapacity{Value: *resource.NewQuantity(0, resource.DecimalSI)}
+
+	if !gpu.IsVFIOBound() {
+		memory.Value = resource.MustParse(fmt.Sprintf("%vMi", gpu.MemoryMiB))
+		cores.Value = *resource.NewQuantity(int64(gpu.Millicores), resource.DecimalSI)
+
+		if s.MaxGPUShares > 1 {
+			memory.RequestPolicy = capacityRequestPolicy(memory.Value, s.MaxGPUShares)
+			cores.RequestPolicy = capacityRequestPolicy(cores.Value, s.MaxGPUShares)
+		}
+	}
+
+	return map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
+		"memory":     memory,
+		"millicores": cores,
+	}
+}
+
+func capacityRequestPolicy(total resource.Quantity, maxGPUShares int) *resourcev1.CapacityRequestPolicy {
+	if total.IsZero() {
+		return nil
+	}
+
+	return &resourcev1.CapacityRequestPolicy{
+		Default: ptr.To(total.DeepCopy()),
+		ValidRange: &resourcev1.CapacityRequestPolicyRange{
+			Min: resource.NewQuantity(max(total.Value()/int64(maxGPUShares), 1), total.Format),
+		},
+	}
+}
+
 // Prepare handles single ResourceClaim devices preparation, including changing
 // kernel driver if needed. Returns bool indicating if new ResourceSlice needs
 // to be published, and the PrepareResult that will be forwarded to the kubelet.
@@ -249,7 +292,7 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 
 		// Protection against force-deleted claims making cluster think the device is free.
 		adminAccess := ptr.Deref(allocatedDevice.AdminAccess, false)
-		deviceOccupied := s.isDeviceUsedExclusivelyAlready(allocatedDevice.Device, allocatedDevice.Pool, claim.UID)
+		deviceOccupied := s.isDeviceShareUsedAlready(allocatedDevice.Device, allocatedDevice.Pool, allocatedDevice.ShareID, claim.UID)
 		if deviceOccupied {
 			if !adminAccess {
 				prepareResult.Err = fmt.Errorf(
@@ -272,23 +315,10 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 			return
 		}
 
-		deviceClassName := s.getRequestDeviceClassNameFromClaim(allocatedDevice.Request, claim)
-		klog.V(5).Infof("Device class name for request %v: %v", allocatedDevice.Request, deviceClassName)
-		if deviceClassName == device.VFIODeviceClassName {
-			klog.V(5).Infof("Device %v is requested as VFIO device, preparing with VFIO driver", allocatableDevice.PCIAddress)
-			needToPublishSlice, err = s.prepareVFIODevice(allocatableDevice)
-			if err != nil {
-				prepareResult.Err = fmt.Errorf("failed to prepare VFIO device %v: %v", allocatableDevice.PCIAddress, err)
-				return
-			}
-		} else {
-			klog.V(5).Infof("Device %v is requested as regular GPU device, preparing with DRM driver", allocatableDevice.PCIAddress)
-			needToPublishSlice, err = s.prepareDRMDevice(allocatableDevice)
-			// Skip error for adminAccess claims, xpumd might make use of the device still.
-			if !adminAccess && err != nil {
-				prepareResult.Err = fmt.Errorf("failed to prepare DRM device %v: %v", allocatableDevice.PCIAddress, err)
-				return
-			}
+		needToPublishSlice, err = s.prepareDeviceForClaim(claim, allocatedDevice, allocatableDevice, adminAccess)
+		if err != nil {
+			prepareResult.Err = err
+			return
 		}
 
 		newDevice := PreparedDevice{
@@ -296,6 +326,7 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 				Requests:     []string{allocatedDevice.Request},
 				PoolName:     allocatedDevice.Pool,
 				DeviceName:   allocatedDevice.Device,
+				ShareID:      allocatedDevice.ShareID,
 				CDIDeviceIDs: deviceCDINames(allocatableDevice, adminAccess),
 				Metadata: &kubeletplugin.DeviceMetadata{
 					Attributes: deviceMetadataAttributes(allocatableDevice),
@@ -335,6 +366,47 @@ func deviceMetadataAttributes(allocatableDevice *device.DeviceInfo) map[string]r
 	}
 
 	return attributes
+}
+
+// prepareDeviceForClaim binds the device to the kernel driver that the device class of the claim
+// request needs, and returns whether a new ResourceSlice has to be published.
+func (s *nodeState) prepareDeviceForClaim(claim *resourcev1.ResourceClaim,
+	allocatedDevice resourcev1.DeviceRequestAllocationResult, allocatableDevice *device.DeviceInfo,
+	adminAccess bool) (bool, error) {
+	deviceClassName := s.getRequestDeviceClassNameFromClaim(allocatedDevice.Request, claim)
+	klog.V(5).Infof("Device class name for request %v: %v", allocatedDevice.Request, deviceClassName)
+
+	// Preparing a device binds it to the kernel driver the requested device class needs, which
+	// pulls the device from under the workloads that are already using it through the other
+	// kind of driver. Without sharing this cannot happen: a device in use by another claim is
+	// rejected by the caller, unless the claim has adminAccess, and such claim does not get the
+	// device re-bound either.
+	vfioRequested := deviceClassName == device.VFIODeviceClassName
+	if s.MaxGPUShares > 1 && !adminAccess && vfioRequested != allocatableDevice.IsVFIOBound() &&
+		s.isDeviceShareUsedAlready(allocatedDevice.Device, allocatedDevice.Pool, nil, claim.UID) {
+		return false, fmt.Errorf(
+			"device %v (pool %v) is shared with another claim and cannot be re-bound to the kernel driver that device class %v needs",
+			allocatedDevice.Device, allocatedDevice.Pool, deviceClassName)
+	}
+
+	if vfioRequested {
+		klog.V(5).Infof("Device %v is requested as VFIO device, preparing with VFIO driver", allocatableDevice.PCIAddress)
+		needToPublishSlice, err := s.prepareVFIODevice(allocatableDevice)
+		if err != nil {
+			return needToPublishSlice, fmt.Errorf("failed to prepare VFIO device %v: %v", allocatableDevice.PCIAddress, err)
+		}
+
+		return needToPublishSlice, nil
+	}
+
+	klog.V(5).Infof("Device %v is requested as regular GPU device, preparing with DRM driver", allocatableDevice.PCIAddress)
+	needToPublishSlice, err := s.prepareDRMDevice(allocatableDevice)
+	// Skip error for adminAccess claims, xpumd might make use of the device still.
+	if !adminAccess && err != nil {
+		return needToPublishSlice, fmt.Errorf("failed to prepare DRM device %v: %v", allocatableDevice.PCIAddress, err)
+	}
+
+	return needToPublishSlice, nil
 }
 
 // deviceCDINames returns the names of the CDI devices that the kubelet should inject into the
@@ -417,11 +489,9 @@ func (s *nodeState) ValidatePreparedClaim(claimUID types.UID) bool {
 	return true
 }
 
-// isDeviceUsedExclusivelyAlready returns true if the device is already in use in some other claim and
-// adminAccess flag is not set.
-// TODO: FIXME: shareID needs to be checked as well but it is not in kubeletplugin.PrepareResult,
-// and therefore it is not currently stored in cached preparedClaims file or in s.Prepared.
-func (s *nodeState) isDeviceUsedExclusivelyAlready(deviceName, poolName string, claimUID types.UID) bool {
+// isDeviceShareUsedAlready returns true if the given share is already in use
+// in some other claim without adminAccess flag.
+func (s *nodeState) isDeviceShareUsedAlready(deviceName, poolName string, shareID *types.UID, claimUID types.UID) bool {
 	for preparedClaimUID, claimPreparation := range s.Prepared {
 		// Ignore currently processed claim if it was prepared before.
 		if preparedClaimUID == claimUID {
@@ -432,8 +502,11 @@ func (s *nodeState) isDeviceUsedExclusivelyAlready(deviceName, poolName string, 
 			if preparedDevice.AdminAccess {
 				continue
 			}
-			if preparedDevice.KubeletpluginDevice.DeviceName == deviceName && preparedDevice.KubeletpluginDevice.PoolName == poolName {
-				// TODO: FIXME: check for shareID when consumableCapacity is supported.
+			if preparedDevice.KubeletpluginDevice.DeviceName != deviceName ||
+				preparedDevice.KubeletpluginDevice.PoolName != poolName {
+				continue
+			}
+			if shareID == nil || ptr.Deref(preparedDevice.KubeletpluginDevice.ShareID, "") == ptr.Deref(shareID, "") {
 				return true
 			}
 		}
@@ -526,7 +599,7 @@ func (s *nodeState) refreshCachedDevice(cachedDeviceInfo, discoveredDeviceInfo *
 		cachedDeviceInfo.VFIODevice = discoveredDeviceInfo.VFIODevice
 		cachedDeviceInfo.IOMMUGroup = discoveredDeviceInfo.IOMMUGroup
 		cachedDeviceInfo.VFIndex = discoveredDeviceInfo.VFIndex
-		if s.isDeviceUsedExclusivelyAlready(cachedDeviceInfo.UID, s.NodeName, "") {
+		if s.isDeviceShareUsedAlready(cachedDeviceInfo.UID, s.NodeName, nil, "") {
 			// This taint is removed when the device is unprepared.
 			cachedDeviceInfo.HealthStatus[device.HealthStatusUnexpectedDriver] = device.HealthUnhealthy
 		}

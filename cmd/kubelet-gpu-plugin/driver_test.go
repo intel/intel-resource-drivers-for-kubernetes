@@ -81,6 +81,7 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 		Coreclient: kubefake.NewClientset(),
 		DriverFlags: &GPUFlags{
 			ManageBinding: true,
+			MaxGPUShares:  DefaultMaxGPUShares,
 		}, // ensure correct type to avoid nil type assertion failure
 	}
 

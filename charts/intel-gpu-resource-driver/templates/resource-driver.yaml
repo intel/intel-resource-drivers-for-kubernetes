@@ -31,6 +31,9 @@ spec:
         - --manage-binding=false
         {{- end }}
         {{- end }}
+        {{- if gt (int .Values.kubeletPlugin.sharing.maxShares) 1 }}
+        - --max-gpu-shares={{ int .Values.kubeletPlugin.sharing.maxShares }}
+        {{- end }}
         {{- range .Values.kubeletPlugin.extraArgs | default "" | splitList " " }}
         {{- if . }}
         - {{ . | quote }}

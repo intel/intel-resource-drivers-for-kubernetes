@@ -16,10 +16,6 @@ import (
 	"k8s.io/klog/v2"
 )
 
-const (
-	initialMillicores = 1000
-)
-
 // DiscoverDevices detects devices from sysfs and devfs if it can, and returns a map of
 // device UID:deviceInfo and a bool indicating if device details were successfully discovered.
 // When DRA driver runs in privileged mode, device details are fetched from devfs. Otherwise the

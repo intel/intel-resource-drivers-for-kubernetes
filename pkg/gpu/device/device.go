@@ -64,6 +64,9 @@ const (
 
 	DriverChangeDelay = 1000 * time.Millisecond
 
+	MaxMillicores     = 1000
+	MaxGPUSharesLimit = 16
+
 	HealthUnknown   = "Unknown"
 	HealthHealthy   = "Healthy"
 	HealthUnhealthy = "Unhealthy"

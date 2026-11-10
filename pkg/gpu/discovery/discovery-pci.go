@@ -81,7 +81,7 @@ func DiscoverPCIDevice(deviceSysfsDir, sysfsRoot string) (*device.DeviceInfo, er
 	newDeviceInfo := &device.DeviceInfo{
 		PCIAddress:    devicePCIAddress,
 		MemoryMiB:     0,
-		Millicores:    initialMillicores,
+		Millicores:    device.MaxMillicores,
 		DeviceType:    device.GpuDeviceType, // presume GPU, detect the physfn / parent later
 		CardName:      "",
 		RenderDName:   "",
