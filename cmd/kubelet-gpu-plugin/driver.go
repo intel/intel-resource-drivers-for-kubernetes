@@ -18,7 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/runtime"
 	coreclientset "k8s.io/client-go/kubernetes"
-	devicemetadata "k8s.io/dynamic-resource-allocation/api/metadata/v1beta1"
+	devicemetadata "k8s.io/dynamic-resource-allocation/api/metadata/v1alpha1"
+	devicemetadatav1beta1 "k8s.io/dynamic-resource-allocation/api/metadata/v1beta1"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/klog/v2"
 	drahealth "k8s.io/kubelet/pkg/apis/dra-health/v1"
@@ -111,7 +112,7 @@ PluginDataDirectoryPath: %v`,
 		kubeletplugin.DriverName(device.DriverName),
 		kubeletplugin.RegistrarDirectoryPath(config.CommonFlags.KubeletPluginsRegistryDir),
 		kubeletplugin.PluginDataDirectoryPath(config.CommonFlags.KubeletPluginDir),
-		kubeletplugin.EnableDeviceMetadata(true, []schema.GroupVersion{devicemetadata.SchemeGroupVersion}),
+		kubeletplugin.EnableDeviceMetadata(true, []schema.GroupVersion{devicemetadata.SchemeGroupVersion, devicemetadatav1beta1.SchemeGroupVersion}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start kubelet-plugin: %v", err)
