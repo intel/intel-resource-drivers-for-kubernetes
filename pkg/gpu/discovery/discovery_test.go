@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/utils/ptr"
+
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/discovery"
@@ -597,6 +599,69 @@ func TestDiscoverDevices(t *testing.T) {
 					actualJSON, _ := json.MarshalIndent(actualDevice, "", "\t")
 					t.Errorf("device %s mismatch:\nexpected: %s\nactual: %s", name, expectedJSON, actualJSON)
 				}
+			}
+		})
+	}
+}
+
+// TestDiscoverDevicesNUMANode checks that devices are discovered with the correct NUMA node.
+// Devices with numa_node = -1 must have no NUMA node.
+func TestDiscoverDevicesNUMANode(t *testing.T) {
+	testcases := []struct {
+		name string
+		// Sets numa_node in the fake device. If nil, the file is not created.
+		numaNode *int64
+		expected *int64
+	}{
+		{
+			name:     "device on a NUMA node",
+			numaNode: ptr.To(int64(1)),
+			expected: ptr.To(int64(1)),
+		},
+		{
+			name:     "device with no NUMA affinity",
+			numaNode: ptr.To(int64(-1)),
+		},
+		{
+			name: "device without a numa_node file",
+		},
+	}
+
+	defer os.Unsetenv(helpers.SysfsEnvVarName)
+	for _, testcase := range testcases {
+		t.Run(testcase.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, testcase.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("could not create fake system dirs: %v", err)
+			}
+			os.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+
+			deviceUID := "0000-0f-00-0-0x56c0"
+			if err := fakesysfs.FakeSysFsGpuContents(testDirs.SysfsRoot, testDirs.DevfsRoot, device.DevicesInfo{
+				deviceUID: {
+					UID:           deviceUID,
+					Model:         "0x56c0",
+					PCIAddress:    "0000:0f:00.0",
+					DeviceType:    device.GpuDeviceType,
+					CardName:      "card0",
+					RenderDName:   "renderD128",
+					Driver:        device.SysfsI915DriverName,
+					CurrentDriver: device.SysfsI915DriverName,
+					NUMANode:      testcase.numaNode,
+				},
+			}, false); err != nil {
+				t.Fatalf("could not set up fake sysfs gpu contents: %v", err)
+			}
+
+			discoveredDevice, found := discovery.DiscoverDevices(testDirs.SysfsRoot, device.DefaultNamingStyle, false)[deviceUID]
+			if !found {
+				t.Fatalf("device %v was not discovered", deviceUID)
+			}
+
+			if !reflect.DeepEqual(discoveredDevice.NUMANode, testcase.expected) {
+				t.Errorf("expected NUMA node %v, got %v",
+					ptr.Deref(testcase.expected, -1), ptr.Deref(discoveredDevice.NUMANode, -1))
 			}
 		})
 	}

@@ -138,6 +138,7 @@ type DeviceInfo struct {
 	Driver        string            `json:"driver"`        // i915 | xe
 	CurrentDriver string            `json:"currentdriver"` // Current bound driver: xe, i915, vfio-pci, xe-vfio-pci, or empty if unbound
 	PCIRoot       string            `json:"pciroot"`       // PCI Root of the device
+	NUMANode      *int64            `json:"numanode"`      // NUMA node of the device, nil when it has no NUMA affinity
 	HealthStatus  map[string]string `json:"healthstatus"`  // Detailed per-category health status information
 	Firmware      map[string]string `json:"firmware"`      // Firmware versions per firmware name, e.g. gfx_data: 0.0.0.0
 	VFIODevice    string            `json:"vfiodevice"`    // VFIO device name, e.g. vfio0

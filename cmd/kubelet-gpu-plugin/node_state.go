@@ -201,6 +201,13 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 			newDevice.AllowMultipleAllocations = ptr.To(true)
 		}
 
+		// Only add numaNode when the device has one.
+		if gpu.NUMANode != nil {
+			newDevice.Attributes[deviceattribute.StandardDeviceAttributeNUMANode] = resourcev1.DeviceAttribute{
+				IntValue: gpu.NUMANode,
+			}
+		}
+
 		// pciRoot Device.DeviceAttribute is deprecated: will be removed in 1.0.0 release, use resource.kubernetes.io/pcieRoot'.
 		// For backwards compatibility, strip domain, only bus was in the value.
 		if len(gpu.PCIRoot) > 0 {
@@ -402,6 +409,12 @@ func deviceMetadataAttributes(allocatableDevice *device.DeviceInfo) map[string]r
 	if allocatableDevice.PCIRoot != "" {
 		attributes[string(deviceattribute.StandardDeviceAttributePCIeRoot)] = resourcev1.DeviceAttribute{
 			StringValue: &allocatableDevice.PCIRoot,
+		}
+	}
+
+	if allocatableDevice.NUMANode != nil {
+		attributes[string(deviceattribute.StandardDeviceAttributeNUMANode)] = resourcev1.DeviceAttribute{
+			IntValue: allocatableDevice.NUMANode,
 		}
 	}
 

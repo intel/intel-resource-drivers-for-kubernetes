@@ -879,9 +879,58 @@ func TestGetRequestDeviceClassNameFromClaim(t *testing.T) {
 	}
 }
 
+// TestGetResourcesNUMANode checks that devices report their NUMA node,
+// and devices without NUMA affinity have no NUMA attribute.
+func TestGetResourcesNUMANode(t *testing.T) {
+	numaNode := int64(1)
+	state := &nodeState{
+		Allocatable: map[string]*device.DeviceInfo{
+			"gpu-with-numa-node": {
+				UID:      "gpu-with-numa-node",
+				NUMANode: &numaNode,
+			},
+			"gpu-without-numa-node": {
+				UID: "gpu-without-numa-node",
+			},
+		},
+		NodeName:      "test-node",
+		ManageBinding: true,
+	}
+
+	expected := map[string]*int64{
+		"gpu-with-numa-node":    &numaNode,
+		"gpu-without-numa-node": nil,
+	}
+
+	devices := state.GetResources().Pools["test-node"].Slices[0].Devices
+	if len(devices) != len(expected) {
+		t.Fatalf("expected %d devices, got %d", len(expected), len(devices))
+	}
+
+	for _, dev := range devices {
+		got, announced := dev.Attributes["resource.kubernetes.io/numaNode"]
+		if expected[dev.Name] == nil {
+			if announced {
+				t.Errorf("device %v: expected no NUMA node attribute, got %+v", dev.Name, got)
+			}
+
+			continue
+		}
+
+		if !announced {
+			t.Fatalf("device %v: expected a NUMA node attribute, got none", dev.Name)
+		}
+		if !reflect.DeepEqual(got.IntValue, expected[dev.Name]) {
+			t.Errorf("device %v: expected NUMA node %v, got %v",
+				dev.Name, *expected[dev.Name], ptr.Deref(got.IntValue, -1))
+		}
+	}
+}
+
 func TestDeviceMetadataAttributes(t *testing.T) {
 	pciAddress := "0000:03:00.0"
 	pciRoot := "pci0000:00"
+	numaNode := int64(1)
 
 	testcases := []struct {
 		name     string
@@ -901,6 +950,15 @@ func TestDeviceMetadataAttributes(t *testing.T) {
 			gpu:  &device.DeviceInfo{PCIAddress: pciAddress},
 			expected: map[string]resourcev1.DeviceAttribute{
 				"resource.kubernetes.io/pciBusID": {StringValue: &pciAddress},
+			},
+		},
+		{
+			name: "NUMA node detected",
+			gpu:  &device.DeviceInfo{PCIAddress: pciAddress, PCIRoot: pciRoot, NUMANode: &numaNode},
+			expected: map[string]resourcev1.DeviceAttribute{
+				"resource.kubernetes.io/pciBusID": {StringValue: &pciAddress},
+				"resource.kubernetes.io/pcieRoot": {StringValue: &pciRoot},
+				"resource.kubernetes.io/numaNode": {IntValue: &numaNode},
 			},
 		},
 	}

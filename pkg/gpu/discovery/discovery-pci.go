@@ -134,6 +134,16 @@ func DiscoverPCIDevice(deviceSysfsDir, sysfsRoot string) (*device.DeviceInfo, er
 		newDeviceInfo.PCIRoot = *pciRootAttribute.Value.StringValue
 	}
 
+	// A device with no NUMA affinity has to be left without the NUMA node, see DeviceInfo.NUMANode,
+	// and the helper reports that as an error, so this is logged at a debug level only.
+	numaNodeAttribute, err := deviceAttribute.GetNUMANodeAttributeByPCIBusID(
+		devicePCIAddress, deviceAttribute.ScalarAttribute, deviceAttribute.WithFSFromRoot(sysfsRoot))
+	if err != nil {
+		klog.V(5).Infof("could not detect NUMA node for %v: %v", devicePCIAddress, err)
+	} else {
+		newDeviceInfo.NUMANode = numaNodeAttribute.Value.IntValue
+	}
+
 	sysfsDevicesDir := path.Dir(deviceSysfsDir)
 	detectSRIOV(newDeviceInfo, sysfsDevicesDir, devicePCIAddress, deviceId)
 	return newDeviceInfo, nil

@@ -360,6 +360,11 @@ func fakeSysFsGpuDevices(sysfsRoot string, devfsRoot string, gpus device.Devices
 			path.Join(pciDeviceDir, "subsystem_device"): gpu.SubDeviceId,
 			path.Join(pciDeviceDir, "driver_override"):  "",
 		}
+		// The kernel always creates numa_node. A value of -1 means the device has no NUMA node.
+		// nil means the file does not exist at all.
+		if gpu.NUMANode != nil {
+			fileWrites[path.Join(pciDeviceDir, "numa_node")] = fmt.Sprint(*gpu.NUMANode)
+		}
 		if gpu.Survivability {
 			if gpu.CardName != "" || gpu.RenderDName != "" {
 				return fmt.Errorf("GPU %v is in survivability mode, but has DRM devices assigned (card: %v, render: %v)",
