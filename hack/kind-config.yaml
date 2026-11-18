@@ -11,3 +11,8 @@ nodes:
     apiServer:
         extraArgs:
           runtime-config: "resource.k8s.io/v1alpha3=true,resource.k8s.io/v1beta1=true"
+  extraMounts:
+  - hostPath: /usr/local/share/ca-certificates
+    containerPath: /usr/local/share/ca-certificates
+    readOnly: true
+
