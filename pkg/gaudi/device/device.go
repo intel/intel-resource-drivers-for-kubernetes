@@ -81,6 +81,7 @@ type DeviceInfo struct {
 	DeviceIdx  uint64 `json:"deviceidx"`  // accel device number (e.g. 0 for /dev/accel/accel0)
 	ModuleIdx  uint64 `json:"moduleidx"`  // OAM slot number, needed for Habana Runtime to set networking
 	PCIRoot    string `json:"pciroot"`    // PCI Root complex ID
+	NUMANode   *int64 `json:"numanode"`   // NUMA node of the device, nil when it has no NUMA affinity
 	UVerbsIdx  uint64 `json:"uverbsidx"`  // InfiniBand device uverbs ID
 	Serial     string `json:"serial"`     // Serial number obtained through HLML library
 	Healthy    bool   `json:"healthy"`    // True if device is usable, false otherwise

@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"testing"
 
+	"k8s.io/utils/ptr"
+
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gaudi/device"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
@@ -262,6 +264,74 @@ func TestDiscoverDevices(t *testing.T) {
 				if err := tt.cleanupFunc(testDirs.SysfsRoot); err != nil {
 					t.Errorf("Could not properly cleanup %v: %v", tt.name, err)
 				}
+			}
+		})
+	}
+}
+
+func TestDiscoverDevicesNUMANode(t *testing.T) {
+	tests := []struct {
+		name     string
+		numaNode *int64
+		expected *int64
+	}{
+		{
+			name:     "NUMA node is detected",
+			numaNode: ptr.To(int64(1)),
+			expected: ptr.To(int64(1)),
+		},
+		{
+			// The kernel writes -1 for a device with no NUMA affinity, and such a device must be
+			// left without the NUMA node rather than announce node -1.
+			name:     "device without NUMA affinity",
+			numaNode: ptr.To(int64(-1)),
+			expected: nil,
+		},
+		{
+			name:     "no numa_node file",
+			numaNode: nil,
+			expected: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			if err != nil {
+				t.Fatalf("could not create fake system dirs: %v", err)
+			}
+			defer testhelpers.CleanupTest(t, "TestDiscoverDevicesNUMANode", testDirs.TestRoot)
+
+			devicesInfo := device.DevicesInfo{
+				"0000-0f-00-0-0x1020": {
+					Model:      "0x1020",
+					ModelName:  "Gaudi2",
+					PCIAddress: "0000:0f:00.0",
+					UID:        "0000-0f-00-0-0x1020",
+					PCIRoot:    "pci0000:01",
+					NUMANode:   tt.numaNode,
+					Healthy:    true,
+				},
+			}
+
+			if err := fakesysfs.FakeSysFsGaudiContents(
+				testDirs.TestRoot,
+				testDirs.SysfsRoot,
+				testDirs.DevfsRoot,
+				devicesInfo,
+				false,
+			); err != nil {
+				t.Fatalf("setup error: could not create fake sysfs: %v", err)
+			}
+
+			discovered := DiscoverDevices(testDirs.SysfsRoot, device.DefaultNamingStyle)
+			discoveredDevice, found := discovered["0000-0f-00-0-0x1020"]
+			if !found {
+				t.Fatalf("device was not discovered, got %+v", discovered)
+			}
+
+			if !reflect.DeepEqual(discoveredDevice.NUMANode, tt.expected) {
+				t.Errorf("expected NUMA node %v, got %v", tt.expected, discoveredDevice.NUMANode)
 			}
 		})
 	}

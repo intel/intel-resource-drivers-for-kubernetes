@@ -126,6 +126,12 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 			}
 		}
 
+		if gaudi.NUMANode != nil {
+			newDevice.Attributes[deviceattribute.StandardDeviceAttributeNUMANode] = resourcev1.DeviceAttribute{
+				IntValue: gaudi.NUMANode,
+			}
+		}
+
 		devices = append(devices, newDevice)
 	}
 
