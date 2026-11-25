@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/dynamic-resource-allocation/deviceattribute"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gaudi/device"
@@ -30,42 +31,74 @@ func TestDeviceInfoDeepCopy(t *testing.T) {
 }
 
 func TestGetResourcesNUMANode(t *testing.T) {
+	type testCase struct {
+		name                   string
+		allocatable            map[string]*device.DeviceInfo
+		expectedNUMAAttributes map[string]*resourcev1.DeviceAttribute
+	}
+
 	numaNode := int64(1)
-	state := &nodeState{
-		NodeState: &helpers.NodeState{
-			NodeName: "node1",
-			Allocatable: map[string]*device.DeviceInfo{
+	testcases := []testCase{
+		{
+			name: "with-numa",
+			allocatable: map[string]*device.DeviceInfo{
+				"with-numa": {UID: "with-numa", NUMANode: &numaNode},
+			},
+			expectedNUMAAttributes: map[string]*resourcev1.DeviceAttribute{
+				"with-numa": {IntValue: &numaNode},
+			},
+		},
+		{
+			name: "without-numa",
+			allocatable: map[string]*device.DeviceInfo{
+				"without-numa": {UID: "without-numa"},
+			},
+			expectedNUMAAttributes: map[string]*resourcev1.DeviceAttribute{
+				"without-numa": nil,
+			},
+		},
+		{
+			name: "mixed-numa",
+			allocatable: map[string]*device.DeviceInfo{
 				"with-numa":    {UID: "with-numa", NUMANode: &numaNode},
 				"without-numa": {UID: "without-numa"},
+			},
+			expectedNUMAAttributes: map[string]*resourcev1.DeviceAttribute{
+				"with-numa":    {IntValue: &numaNode},
+				"without-numa": nil,
 			},
 		},
 	}
 
-	slices := state.GetResources().Pools["node1"].Slices
-	if len(slices) != 1 {
-		t.Fatalf("expected a single slice, got %v", len(slices))
-	}
+	for _, testcase := range testcases {
+		t.Log(testcase.name)
 
-	seen := map[string]bool{}
-	for _, published := range slices[0].Devices {
-		seen[published.Name] = true
-		attribute, found := published.Attributes[deviceattribute.StandardDeviceAttributeNUMANode]
-		switch published.Name {
-		case "with-numa":
-			if !found || attribute.IntValue == nil || *attribute.IntValue != numaNode {
-				t.Errorf("device %v: expected NUMA node %v, got %+v", published.Name, numaNode, attribute)
-			}
-		case "without-numa":
-			// A device with no NUMA affinity must not announce the attribute at all.
-			if found {
-				t.Errorf("device %v: unexpected NUMA node %+v", published.Name, attribute)
-			}
-		default:
-			t.Errorf("unexpected device %v", published.Name)
+		state := &nodeState{
+			NodeState: &helpers.NodeState{
+				NodeName:    "node1",
+				Allocatable: testcase.allocatable,
+			},
 		}
-	}
 
-	if len(seen) != 2 {
-		t.Fatalf("expected 2 devices in the slice, got %v", len(slices[0].Devices))
+		slices := state.GetResources().Pools["node1"].Slices
+		if len(slices) != 1 {
+			t.Errorf("%v: expected a single slice, got %v", testcase.name, len(slices))
+			continue
+		}
+		if len(slices[0].Devices) != len(testcase.expectedNUMAAttributes) {
+			t.Errorf("%v: expected %v devices, got %v", testcase.name, len(testcase.expectedNUMAAttributes), len(slices[0].Devices))
+			continue
+		}
+
+		numaAttributes := map[string]*resourcev1.DeviceAttribute{}
+		for _, published := range slices[0].Devices {
+			numaAttributes[published.Name] = nil
+			if attribute, found := published.Attributes[deviceattribute.StandardDeviceAttributeNUMANode]; found {
+				numaAttributes[published.Name] = &attribute
+			}
+		}
+		if !reflect.DeepEqual(testcase.expectedNUMAAttributes, numaAttributes) {
+			t.Errorf("%v: expected NUMA attributes %+v, got %+v", testcase.name, testcase.expectedNUMAAttributes, numaAttributes)
+		}
 	}
 }
