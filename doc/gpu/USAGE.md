@@ -21,8 +21,8 @@ The [Intel GPU Resource Driver Helm Chart](../../charts/intel-gpu-resource-drive
 as a package to GitHub OCI registry, and can be installed directly with Helm.
 
 > [!NOTE]
-> Starting from v0.10.0, [XPUM Daemon](https://github.com/intel/xpumanager/tree/v2.x/xpumd) is used for health monitoring and devices' details discovery,
-> and is enabled by default in Helm chart deployment. If necessary, XPUM Daemon can be installed manually in another namespace after the Intel GPU Resource Driver.
+> Starting from v0.10.0, [XPUM Daemon](https://github.com/intel/xpumanager/tree/v2.x/xpumd) is used for GPU health monitoring and device details discovery.
+> The Helm chart enables health monitoring by default, but deploys xpumd only with `xpumdEnabled=true`. Otherwise, install xpumd separately.
 
 ```console
 helm install \
