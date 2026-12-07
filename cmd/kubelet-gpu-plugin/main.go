@@ -25,6 +25,7 @@ const (
 	DefaultManageBinding           = true
 	DefaultSkipVFIOLegacy          = false
 	DefaultMaxGPUShares            = 1
+	DefaultOTLPMetrics             = false
 )
 
 type GPUFlags struct {
@@ -36,6 +37,7 @@ type GPUFlags struct {
 	ManageBinding       bool
 	SkipVFIOLegacy      bool
 	MaxGPUShares        int
+	OTLPMetrics         bool
 }
 
 func main() {
@@ -103,6 +105,13 @@ func main() {
 			Value:       DefaultMaxGPUShares,
 			Destination: &gpuFlags.MaxGPUShares,
 			EnvVars:     []string{"MAX_GPU_SHARES"},
+		},
+		&cli.BoolFlag{
+			Name:        "otlp-metrics",
+			Usage:       "Send claim preparation metrics to OpenTelemetry Collector over OTLP. Exporter, protocol (http/protobuf by default, or grpc), collector endpoint and other settings are configured with the standard OTEL_* environment variables, e.g. OTEL_EXPORTER_OTLP_PROTOCOL and OTEL_EXPORTER_OTLP_ENDPOINT.",
+			Value:       DefaultOTLPMetrics,
+			Destination: &gpuFlags.OTLPMetrics,
+			EnvVars:     []string{"OTLP_METRICS"},
 		},
 	}
 

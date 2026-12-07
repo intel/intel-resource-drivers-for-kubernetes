@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sync"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -44,6 +45,12 @@ type driver struct {
 	healthStreamsMutex sync.RWMutex
 	healthStreamID     int
 	healthcheck        *healthcheck
+
+	// Optional OTLP metrics of claim preparations, nil when disabled.
+	claimMetrics *claimMetrics
+	// Watches the Pods of the node for the claims they use when claimMetrics
+	// are enabled, nil otherwise.
+	podWatcher *podWatcher
 
 	// Embed unimplemented server for forward compatibility
 	drahealth.UnimplementedDRAResourceHealthServer
@@ -96,6 +103,27 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 	driver.state, err = newNodeState(detectedDevices, config.CommonFlags.CDIRoots, driver.state.PreparedClaimsFilePath, driver.state.SysfsRoot, driver.state.NodeName, gpuFlags.ManageBinding, gpuFlags.SkipVFIOLegacy, gpuFlags.MaxGPUShares)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new NodeState: %v", err)
+	}
+
+	if gpuFlags.OTLPMetrics {
+		klog.Info("Enabling OTLP claim metrics")
+		// Created before the metrics, which read the Pods from it during exports.
+		podWatcher := newPodWatcher(config.Coreclient, driver.state.NodeName, driver.claimPodsChanged)
+		driver.claimMetrics, err = newClaimMetrics(ctx, driver.state.NodeName, func() map[string][]devicePod {
+			return driver.state.DevicePods(podWatcher.claimPods)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to enable OTLP claim metrics: %v", err)
+		}
+
+		// Pods are not needed when the exporter is set to none.
+		if driver.claimMetrics != nil {
+			driver.podWatcher = podWatcher
+			if err := driver.podWatcher.start(ctx); err != nil {
+				driver.claimMetrics.shutdown(ctx)
+				return nil, fmt.Errorf("failed to watch Pods of the node: %v", err)
+			}
+		}
 	}
 
 	klog.Infof(`Starting DRA kubelet-plugin
@@ -163,7 +191,7 @@ func (d *driver) PrepareResourceClaims(ctx context.Context, claims []*resourceap
 	klog.V(5).Infof("PrepareResourceClaims is called: number of claims: %d", len(claims))
 	response := map[types.UID]kubeletplugin.PrepareResult{}
 
-	var needToPublishSlice bool
+	var needToPublishSlice, needToFlushMetrics bool
 
 	for _, claim := range claims {
 		var needToPublish bool
@@ -171,6 +199,13 @@ func (d *driver) PrepareResourceClaims(ctx context.Context, claims []*resourceap
 		if needToPublish {
 			needToPublishSlice = true
 		}
+		if response[claim.UID].Err == nil {
+			needToFlushMetrics = true
+		}
+	}
+
+	if needToFlushMetrics {
+		d.claimMetrics.flush(ctx)
 	}
 
 	if needToPublishSlice {
@@ -201,13 +236,28 @@ func (d *driver) prepareResourceClaim(ctx context.Context, claim *resourceapi.Re
 	return d.state.Prepare(ctx, claim)
 }
 
+// claimPodsChanged is called by podWatcher when a Pod of the node starts or stops
+// using claims, or with no claims when the Pods are synced, and sends the
+// updated Pods of the devices to the OpenTelemetry Collector.
+func (d *driver) claimPodsChanged(ctx context.Context, claims []types.NamespacedName) {
+	if len(claims) > 0 && !slices.ContainsFunc(claims, func(claim types.NamespacedName) bool {
+		return d.state.HasPreparedClaim(claim.Namespace, claim.Name)
+	}) {
+		return
+	}
+
+	klog.V(5).Infof("Number of Pods using claim(s) %+v changed", claims)
+	d.claimMetrics.flush(ctx)
+}
+
 func (d *driver) UnprepareResourceClaims(ctx context.Context, claims []kubeletplugin.NamespacedObject) (map[types.UID]error, error) {
 	klog.V(5).Infof("UnprepareResourceClaims is called: number of claims: %d", len(claims))
 	response := map[types.UID]error{}
 
-	var needToPublishSlice bool
+	var needToPublishSlice, needToFlushMetrics bool
 
 	for _, claim := range claims {
+		_, prepared := d.state.Prepared[claim.UID]
 		needToPublish, err := d.state.Unprepare(ctx, claim.UID)
 		if needToPublish {
 			needToPublishSlice = true
@@ -218,6 +268,13 @@ func (d *driver) UnprepareResourceClaims(ctx context.Context, claims []kubeletpl
 			continue
 		}
 		response[claim.UID] = nil
+		if prepared {
+			needToFlushMetrics = true
+		}
+	}
+
+	if needToFlushMetrics {
+		d.claimMetrics.flush(ctx)
 	}
 
 	if needToPublishSlice {
@@ -232,6 +289,9 @@ func (d *driver) UnprepareResourceClaims(ctx context.Context, claims []kubeletpl
 func (d *driver) Shutdown(ctx context.Context) error {
 	d.healthcheck.stop()
 	d.helper.Stop()
+	d.podWatcher.stop()
+	d.claimMetrics.shutdown(ctx)
+	// udev monitor is stopped by the destroyed context - nothing to do.
 	return nil
 }
 

@@ -33,6 +33,9 @@ type PreparedClaimsCheckpoint struct {
 type ClaimPreparations map[types.UID]ClaimPreparation
 type ClaimPreparation struct {
 	PreparedDevices []PreparedDevice
+	// Claim namespace and name, needed to find the Pods using the claim.
+	Namespace string `json:",omitempty"`
+	Name      string `json:",omitempty"`
 }
 
 type PreparedDevices []PreparedDevice

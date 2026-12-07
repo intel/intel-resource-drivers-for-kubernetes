@@ -388,7 +388,11 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 		preparedDevices = append(preparedDevices, newDevice)
 	}
 
-	s.Prepared[claim.UID] = ClaimPreparation{PreparedDevices: preparedDevices}
+	s.Prepared[claim.UID] = ClaimPreparation{
+		PreparedDevices: preparedDevices,
+		Namespace:       claim.Namespace,
+		Name:            claim.Name,
+	}
 
 	if err = WritePreparedClaimsToFile(s.PreparedClaimsFilePath, s.Prepared); err != nil {
 		klog.Errorf("Error writing prepared claims to file: %v", err)
@@ -726,6 +730,85 @@ func (s *nodeState) Unprepare(ctx context.Context, claimUID types.UID) (needToPu
 	}
 
 	return
+}
+
+// HasPreparedClaim returns true when the claim with the namespace and name is
+// prepared.
+func (s *nodeState) HasPreparedClaim(namespace, name string) bool {
+	s.Lock()
+	defer s.Unlock()
+
+	for _, claimPreparation := range s.Prepared {
+		if claimPreparation.Namespace == namespace && claimPreparation.Name == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s *nodeState) preparedDevicePCIAddress(preparedDevice PreparedDevice) (string, bool) {
+	kubeletpluginDevice := preparedDevice.KubeletpluginDevice
+	if kubeletpluginDevice.Metadata != nil {
+		pciBusID := kubeletpluginDevice.Metadata.Attributes[string(deviceattribute.StandardDeviceAttributePCIBusID)]
+		if pciBusID.StringValue != nil {
+			return *pciBusID.StringValue, true
+		}
+	}
+
+	// Checkpoints of older driver versions do not have device metadata.
+	allocatableDevices, _ := s.Allocatable.(map[string]*device.DeviceInfo)
+	if allocatableDevice, found := allocatableDevices[kubeletpluginDevice.DeviceName]; found {
+		return allocatableDevice.PCIAddress, true
+	}
+
+	return "", false
+}
+
+// DevicePods returns the Pods using each of the allocatable devices, and the
+// claims they use them through, keyed by device PCI address. Pods of a claim are
+// looked up with claimPods. Unused devices have no Pods. A prepared claim with
+// no Pods known is reported as one Pod with empty identity.
+func (s *nodeState) DevicePods(claimPods func(namespace, name string) []claimPod) map[string][]devicePod {
+	s.Lock()
+	defer s.Unlock()
+
+	devicePods := map[string][]devicePod{}
+	allocatableDevices, _ := s.Allocatable.(map[string]*device.DeviceInfo)
+	for _, allocatableDevice := range allocatableDevices {
+		devicePods[allocatableDevice.PCIAddress] = []devicePod{}
+	}
+
+	for claimUID, claimPreparation := range s.Prepared {
+		var pods []claimPod
+		// Claims prepared by older driver versions have no namespace and name.
+		if claimPreparation.Name != "" {
+			pods = claimPods(claimPreparation.Namespace, claimPreparation.Name)
+		}
+		if len(pods) == 0 {
+			pods = []claimPod{{}}
+		}
+		for _, preparedDevice := range claimPreparation.PreparedDevices {
+			pciAddress, found := s.preparedDevicePCIAddress(preparedDevice)
+			if !found {
+				continue
+			}
+			for _, pod := range pods {
+				newPod := devicePod{
+					claimPod:    pod,
+					ClaimName:   claimPreparation.Name,
+					ClaimUID:    claimUID,
+					AdminAccess: preparedDevice.AdminAccess,
+				}
+				// The same claim can have several shares of the device.
+				if !slices.Contains(devicePods[pciAddress], newPod) {
+					devicePods[pciAddress] = append(devicePods[pciAddress], newPod)
+				}
+			}
+		}
+	}
+
+	return devicePods
 }
 
 // prepareVFIODevice is called when a GPU needs to be prepared to be used in a VM.

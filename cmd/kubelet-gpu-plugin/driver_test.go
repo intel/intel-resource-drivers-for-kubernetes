@@ -159,6 +159,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid1": {
+					Namespace: "namespace1",
+					Name:      "claim1",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -194,6 +196,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid2": {
+					Namespace: "namespace2",
+					Name:      "claim2",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -299,6 +303,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid3": {
+					Namespace: "namespace3",
+					Name:      "monitor",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -418,6 +424,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid3": {
+					Namespace: "namespace3",
+					Name:      "monitor",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -556,6 +564,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidxe": {
+					Namespace: "namespacexe",
+					Name:      "claimxe",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -591,6 +601,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidvfio": {
+					Namespace: "namespacevfio",
+					Name:      "claimvfio",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -626,6 +638,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidvfio": {
+					Namespace: "namespacevfio",
+					Name:      "claimvfio",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -662,6 +676,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidxe": {
+					Namespace: "namespacexe",
+					Name:      "claimxe",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -707,6 +723,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidfa": {
+					Namespace: "namespacefa",
+					Name:      "claimfa",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -749,6 +767,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidfa": {
+					Namespace: "namespacefa",
+					Name:      "claimfa",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -792,6 +812,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidfa": {
+					Namespace: "namespacefa",
+					Name:      "claimfa",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -1531,6 +1553,8 @@ func TestPrepareSurvivabilityDevice(t *testing.T) {
 			},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid2": {
+					Namespace: "namespace2",
+					Name:      "monitor",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -1567,6 +1591,8 @@ func TestPrepareSurvivabilityDevice(t *testing.T) {
 			},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid1": {
+					Namespace: "namespace1",
+					Name:      "claim1",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
