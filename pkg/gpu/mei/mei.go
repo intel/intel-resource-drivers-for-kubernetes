@@ -20,7 +20,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-func DiscoverMEIDeviceForGPU(sysfsDriverDir string, sysfsDeviceDir string) string {
+func DiscoverMEIDeviceForGPU(sysfsDeviceDir string) string {
 	if meiName := discoverMEIDeviceFromClassMEI(sysfsDeviceDir); meiName != "" {
 		return meiName
 	}

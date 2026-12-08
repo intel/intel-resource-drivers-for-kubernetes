@@ -153,6 +153,7 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 
 	for gpuUID, gpu := range allocatableDevices {
 		sriovSupported := gpu.MaxVFs > 0
+		amcSupported := gpu.I2CName != ""
 		newDevice := resourcev1.Device{
 			Name: gpuUID,
 			Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
@@ -167,6 +168,9 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 				},
 				"sriov": {
 					BoolValue: &sriovSupported,
+				},
+				"amc": {
+					BoolValue: &amcSupported,
 				},
 				"type": {
 					StringValue: &gpu.DeviceType,
@@ -481,11 +485,19 @@ func deviceCDINames(allocatableDevice *device.DeviceInfo, adminAccess bool) []st
 		cdiNames = append(cdiNames, allocatableDevice.CDIName())
 	}
 
-	// MEI device is needed for the firmware reflashing of a device in survivability mode, and it is
-	// added to admin access claims, e.g. for the firmware version query of a monitoring deployment.
-	if (adminAccess || allocatableDevice.Survivability) && allocatableDevice.MEIName != "" {
-		klog.V(5).Infof("Adding MEI CDI device for device %v with MEI name %v", allocatableDevice.UID, allocatableDevice.MEIName)
-		cdiNames = append(cdiNames, allocatableDevice.MEICDIName())
+	if adminAccess || allocatableDevice.Survivability {
+		// MEI device is needed for the firmware reflashing of a device in survivability mode, and it is
+		// added to admin access claims, e.g. for the firmware version query of a monitoring deployment.
+		if allocatableDevice.MEIName != "" {
+			klog.V(5).Infof("Adding MEI CDI device for device %v with MEI name %v", allocatableDevice.UID, allocatableDevice.MEIName)
+			cdiNames = append(cdiNames, allocatableDevice.MEICDIName())
+		}
+
+		// I2C device is needed for AMC access.
+		if allocatableDevice.I2CName != "" {
+			klog.V(5).Infof("Adding I2C CDI device for device %v with I2C name %v", allocatableDevice.UID, allocatableDevice.I2CName)
+			cdiNames = append(cdiNames, allocatableDevice.I2CCDIName())
+		}
 	}
 
 	return cdiNames
@@ -649,6 +661,7 @@ func (s *nodeState) refreshCachedDevice(cachedDeviceInfo, discoveredDeviceInfo *
 		cachedDeviceInfo.RenderDName = discoveredDeviceInfo.RenderDName
 		cachedDeviceInfo.MemoryMiB = discoveredDeviceInfo.MemoryMiB
 		cachedDeviceInfo.MEIName = discoveredDeviceInfo.MEIName
+		cachedDeviceInfo.I2CName = discoveredDeviceInfo.I2CName
 		cachedDeviceInfo.VFIODevice = discoveredDeviceInfo.VFIODevice
 		cachedDeviceInfo.IOMMUGroup = discoveredDeviceInfo.IOMMUGroup
 		cachedDeviceInfo.VFIndex = discoveredDeviceInfo.VFIndex
@@ -680,6 +693,7 @@ func syncSurvivabilityMode(cachedDeviceInfo, discoveredDeviceInfo *device.Device
 	cachedDeviceInfo.CardName = discoveredDeviceInfo.CardName
 	cachedDeviceInfo.RenderDName = discoveredDeviceInfo.RenderDName
 	cachedDeviceInfo.MEIName = discoveredDeviceInfo.MEIName
+	cachedDeviceInfo.I2CName = discoveredDeviceInfo.I2CName
 
 	if discoveredDeviceInfo.Survivability {
 		cachedDeviceInfo.MemoryMiB = 0
@@ -834,6 +848,7 @@ func (s *nodeState) prepareDRMDevice(allocatableDevice *device.DeviceInfo) (need
 	allocatableDevice.CardName = discoveredDeviceInfo.CardName
 	allocatableDevice.RenderDName = discoveredDeviceInfo.RenderDName
 	allocatableDevice.MEIName = discoveredDeviceInfo.MEIName
+	allocatableDevice.I2CName = discoveredDeviceInfo.I2CName
 
 	// Save new CDI device
 	if unwrappedErr := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}, s.SkipVFIOLegacy); unwrappedErr != nil {

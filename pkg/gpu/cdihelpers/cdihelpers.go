@@ -47,6 +47,16 @@ func getMEISpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
 	return meiSpecs
 }
 
+func getI2CSpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
+	i2cSpecs := []*cdiapi.Spec{}
+	for _, cdiSpec := range cdiCache.GetVendorSpecs(device.CDIVendor) {
+		if cdiSpec.Kind == device.CDII2CKind {
+			i2cSpecs = append(i2cSpecs, cdiSpec)
+		}
+	}
+	return i2cSpecs
+}
+
 func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo, skipVFIOLegacy bool) error {
 	for _, spec := range getGPUSpecs(cdiCache) {
 		if err := cdiCache.RemoveSpec(filepath.Base(spec.GetPath())); err != nil {
@@ -83,6 +93,24 @@ func replaceMEICDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) erro
 	return nil
 }
 
+func replaceI2CCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) error {
+	for _, spec := range getI2CSpecs(cdiCache) {
+		if err := cdiCache.RemoveSpec(filepath.Base(spec.GetPath())); err != nil {
+			return fmt.Errorf("failed to remove old I2C CDI spec %v: %v", spec, err)
+		}
+	}
+
+	klog.V(5).Infof("Adding %v I2C devices to new spec", len(devices))
+	i2cSpec := &specs.Spec{Kind: device.CDII2CKind}
+	addI2CDevicesToI2CSpec(devices, i2cSpec)
+
+	if err := writeSpecSpec(cdiCache, i2cSpec, ""); err != nil {
+		return fmt.Errorf("failed adding devices to new I2C CDI spec: %v", err)
+	}
+
+	return nil
+}
+
 // AddDetectedDevicesToCDIRegistry adds detected devices into cdi registry after deleting old specs.
 // When skipVFIOLegacy is true, legacy VFIO device nodes are not added to the CDI specs of
 // VFIO-bound devices.
@@ -91,7 +119,11 @@ func AddDetectedDevicesToCDIRegistry(cdiCache *cdiapi.Cache, detectedDevices dev
 		return err
 	}
 
-	return replaceMEICDISpecs(cdiCache, detectedDevices)
+	if err := replaceMEICDISpecs(cdiCache, detectedDevices); err != nil {
+		return err
+	}
+
+	return replaceI2CCDISpecs(cdiCache, detectedDevices)
 }
 
 // writeSpecSpec writes a CDI spec.Spec, generates a new name, if no name is given.
@@ -152,6 +184,47 @@ func addMEIDevicesToMEISpec(devices device.DevicesInfo, spec *specs.Spec) {
 				},
 			},
 		})
+	}
+}
+
+func addI2CDevicesToI2CSpec(devices device.DevicesInfo, spec *specs.Spec) {
+	devfsRoot := helpers.GetDevfsRoot("")
+	kmsgDevicePresent := false
+	// test if /dev/kmsg is present, to be added into DeviceNodes.
+	if _, err := os.Stat(path.Join(devfsRoot, "kmsg")); err == nil {
+		klog.V(5).Info("/dev/kmsg is present, adding to I2C device CDI spec.")
+		kmsgDevicePresent = true
+	}
+
+	for _, newDevice := range devices {
+		if newDevice.I2CName == "" {
+			continue
+		}
+
+		newCDIDevice := specs.Device{
+			Name: newDevice.UID,
+			ContainerEdits: specs.ContainerEdits{
+				DeviceNodes: []*specs.DeviceNode{
+					{
+						Path:     path.Join(containerDevPath, newDevice.I2CName),
+						HostPath: path.Join(devfsRoot, newDevice.I2CName),
+						Type:     "c",
+					},
+				},
+			},
+		}
+
+		if kmsgDevicePresent {
+			newCDIDevice.ContainerEdits.DeviceNodes = append(
+				newCDIDevice.ContainerEdits.DeviceNodes, &specs.DeviceNode{
+					Path:     path.Join(containerDevPath, "kmsg"),
+					HostPath: path.Join(devfsRoot, "kmsg"),
+					Type:     "c",
+				},
+			)
+		}
+
+		spec.Devices = append(spec.Devices, newCDIDevice)
 	}
 }
 
@@ -326,6 +399,9 @@ func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceIn
 		if err := addMEIDevice(cdiCache, deviceToAdd); err != nil {
 			return fmt.Errorf("failed to add updated MEI device to CDI spec: %v", err)
 		}
+		if err := addI2CDevice(cdiCache, deviceToAdd); err != nil {
+			return fmt.Errorf("failed to add updated I2C device to CDI spec: %v", err)
+		}
 	}
 
 	return nil
@@ -373,10 +449,32 @@ func addMEIDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
 	return nil
 }
 
-// RemoveDevices removes the CDI devices from both - GPU and MEI specs.
+// addI2CDevice adds a new I2C device entry into cdi registry.
+func addI2CDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
+	i2cSpecs := getI2CSpecs(cdiCache)
+	var i2cSpec *specs.Spec
+	var name string
+	if len(i2cSpecs) == 0 {
+		i2cSpec = &specs.Spec{Kind: device.CDII2CKind}
+	} else {
+		i2cSpec = i2cSpecs[0].Spec
+		name = filepath.Base(i2cSpecs[0].GetPath())
+	}
+
+	addI2CDevicesToI2CSpec(device.DevicesInfo{newDevice.UID: newDevice}, i2cSpec)
+
+	if err := writeSpecSpec(cdiCache, i2cSpec, name); err != nil {
+		return fmt.Errorf("failed adding devices to new I2C CDI spec: %v", err)
+	}
+
+	return nil
+}
+
+// RemoveDevices removes the CDI devices from GPU, MEI and I2C specs.
 func RemoveDevices(cdiCache *cdiapi.Cache, deviceUIDs []string) error {
 	supportedSpecs := getGPUSpecs(cdiCache)
 	supportedSpecs = append(supportedSpecs, getMEISpecs(cdiCache)...)
+	supportedSpecs = append(supportedSpecs, getI2CSpecs(cdiCache)...)
 
 	for _, oldDevice := range deviceUIDs {
 		for _, spec := range supportedSpecs {

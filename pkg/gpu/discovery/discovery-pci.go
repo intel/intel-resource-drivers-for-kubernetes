@@ -73,7 +73,6 @@ func DiscoverPCIDevice(deviceSysfsDir, sysfsRoot string) (*device.DeviceInfo, er
 		if !found {
 			klog.V(5).Infof("ignoring device %v (vendorId: %v, deviceId: %v): unknown default driver", devicePCIAddress, vendorId, deviceId)
 			return nil, fmt.Errorf("ignoring device %v (vendorId: %v, deviceId: %v): unknown default driver", devicePCIAddress, vendorId, deviceId)
-
 		}
 		originalDriver = modelDetails["driver"]
 	}
@@ -96,43 +95,23 @@ func DiscoverPCIDevice(deviceSysfsDir, sysfsRoot string) (*device.DeviceInfo, er
 	newDeviceInfo.SetModelInfo()
 	newDeviceInfo.SubVendorId, newDeviceInfo.SubDeviceId = readPCISubsystemInfo(deviceSysfsDir)
 
-	newDeviceInfo.Survivability = isInSurvivabilityMode(deviceSysfsDir)
-
 	switch {
-	case newDeviceInfo.Survivability:
-		newDeviceInfo.HealthStatus[device.HealthStatusSurvivability] = device.HealthUnhealthy
-		newDeviceInfo.MEIName = mei.DiscoverMEIDeviceForGPU(deviceSysfsDir, deviceSysfsDir)
 	case newDeviceInfo.IsDRMBound():
-		cardName, renderDName, err := drm.DeduceCardAndRenderDNames(deviceSysfsDir)
-		if err != nil {
-			klog.Errorf("device %v bound to %v: failed to detect DRM devices: %v", devicePCIAddress, currentDriver, err)
+		if err := readPCIDeviceDRMInfo(deviceSysfsDir, newDeviceInfo); err != nil {
 			return nil, fmt.Errorf("device %v bound to %v: failed to detect DRM devices: %v", devicePCIAddress, currentDriver, err)
 		}
-		newDeviceInfo.CardName = cardName
-		newDeviceInfo.RenderDName = renderDName
-		newDeviceInfo.MEIName = mei.DiscoverMEIDeviceForGPU(deviceSysfsDir, deviceSysfsDir)
 	case newDeviceInfo.IsVFIOBound():
-		// Discover iommufd-based VFIO device.
-		vfioDevice, err := GetVFIODevice(devicePCIAddress)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get IOMMU VFIO device for PCI address %v: %v", devicePCIAddress, err)
+		if err := readPCIDeviceVFIOInfo(newDeviceInfo); err != nil {
+			return nil, fmt.Errorf("device %v bound to %v: failed to detect VFIO devices: %v", devicePCIAddress, currentDriver, err)
 		}
-		newDeviceInfo.VFIODevice = vfioDevice
-
-		// Discover the IOMMU group for the VFIO device.
-		iommuGroup, err := GetIOMMUGroup(devicePCIAddress)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get IOMMU group for device %v: %v", devicePCIAddress, err)
-		}
-		newDeviceInfo.IOMMUGroup = iommuGroup
 	}
 
 	pciRootAttribute, err := deviceAttribute.GetPCIeRootAttributeByPCIBusID(devicePCIAddress, deviceAttribute.WithFSFromRoot(sysfsRoot))
 	if err != nil {
-		klog.Warningf("could not detect PCI root complex for %v: %v", devicePCIAddress, err)
-	} else {
-		newDeviceInfo.PCIRoot = *pciRootAttribute.Value.StringValue
+		klog.Errorf("could not detect PCI root complex for %v: %v", devicePCIAddress, err)
+		return nil, fmt.Errorf("could not detect PCI root complex for %v: %v", devicePCIAddress, err)
 	}
+	newDeviceInfo.PCIRoot = *pciRootAttribute.Value.StringValue
 
 	// A device with no NUMA affinity has to be left without the NUMA node, see DeviceInfo.NUMANode,
 	// and the helper reports that as an error, so this is logged at a debug level only.
@@ -147,6 +126,45 @@ func DiscoverPCIDevice(deviceSysfsDir, sysfsRoot string) (*device.DeviceInfo, er
 	sysfsDevicesDir := path.Dir(deviceSysfsDir)
 	detectSRIOV(newDeviceInfo, sysfsDevicesDir, devicePCIAddress, deviceId)
 	return newDeviceInfo, nil
+}
+
+func readPCIDeviceDRMInfo(deviceSysfsDir string, newDeviceInfo *device.DeviceInfo) error {
+	if isInSurvivabilityMode(deviceSysfsDir) {
+		newDeviceInfo.Survivability = true
+		newDeviceInfo.HealthStatus[device.HealthStatusSurvivability] = device.HealthUnhealthy
+	}
+	cardName, renderDName, err := drm.DeduceCardAndRenderDNames(deviceSysfsDir)
+	if err != nil && !newDeviceInfo.Survivability { // only bail out if not in survivability mode
+		klog.Errorf("device %v bound to %v: failed to detect DRM devices: %v", newDeviceInfo.PCIAddress, newDeviceInfo.CurrentDriver, err)
+		return fmt.Errorf("device %v bound to %v: failed to detect DRM devices: %v", newDeviceInfo.PCIAddress, newDeviceInfo.CurrentDriver, err)
+	}
+	newDeviceInfo.CardName = cardName
+	newDeviceInfo.RenderDName = renderDName
+	newDeviceInfo.MEIName = mei.DiscoverMEIDeviceForGPU(deviceSysfsDir)
+	newDeviceInfo.I2CName, err = DiscoverI2CForDevice(deviceSysfsDir)
+	if err != nil {
+		klog.Errorf("device %v: failed to discover I2C device: %v", newDeviceInfo.PCIAddress, err)
+		return fmt.Errorf("device %v: failed to discover I2C device: %v", newDeviceInfo.PCIAddress, err)
+	}
+
+	return nil
+}
+
+func readPCIDeviceVFIOInfo(newDeviceInfo *device.DeviceInfo) error {
+	// Discover iommufd-based VFIO device.
+	vfioDevice, err := GetVFIODevice(newDeviceInfo.PCIAddress)
+	if err != nil {
+		return fmt.Errorf("failed to get IOMMU VFIO device for PCI address %v: %v", newDeviceInfo.PCIAddress, err)
+	}
+	newDeviceInfo.VFIODevice = vfioDevice
+
+	// Discover the IOMMU group for the VFIO device.
+	iommuGroup, err := GetIOMMUGroup(newDeviceInfo.PCIAddress)
+	if err != nil {
+		return fmt.Errorf("failed to get IOMMU group for device %v: %v", newDeviceInfo.PCIAddress, err)
+	}
+	newDeviceInfo.IOMMUGroup = iommuGroup
+	return nil
 }
 
 func readPCIInfo(sysfsDevicePath string) (vendorId, deviceId, classId string) {

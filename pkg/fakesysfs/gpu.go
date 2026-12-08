@@ -393,6 +393,9 @@ func fakeSysFsGpuDevices(sysfsRoot string, devfsRoot string, gpus device.Devices
 				if err := fakeGpuMEI(sysfsRoot, devfsRoot, gpu.PCIRoot, gpu.PCIAddress, gpu.MEIName, gpu.CurrentDriver, realDevices); err != nil {
 					return fmt.Errorf("creating fake mei sysfs: %v", err)
 				}
+				if err := fakeGpuI2C(sysfsRoot, devfsRoot, gpu.PCIRoot, gpu.PCIAddress, gpu.I2CName, gpu.CurrentDriver, realDevices); err != nil {
+					return fmt.Errorf("creating fake i2c sysfs: %v", err)
+				}
 			case gpu.IsDRMBound():
 				if err := fakeGpuDRI(sysfsRoot, devfsRoot, gpu.PCIAddress, gpu.CardName, gpu.RenderDName, realDevices); err != nil {
 					return fmt.Errorf("creating fake sysfs DRI devices, err: %v", err)
@@ -400,6 +403,9 @@ func fakeSysFsGpuDevices(sysfsRoot string, devfsRoot string, gpus device.Devices
 				if gpu.DeviceType == device.GpuDeviceType {
 					if err := fakeGpuMEI(sysfsRoot, devfsRoot, gpu.PCIRoot, gpu.PCIAddress, gpu.MEIName, gpu.CurrentDriver, realDevices); err != nil {
 						return fmt.Errorf("creating fake mei sysfs: %v", err)
+					}
+					if err := fakeGpuI2C(sysfsRoot, devfsRoot, gpu.PCIRoot, gpu.PCIAddress, gpu.I2CName, gpu.CurrentDriver, realDevices); err != nil {
+						return fmt.Errorf("creating fake i2c sysfs: %v", err)
 					}
 				}
 			case gpu.IsVFIOBound():
@@ -466,7 +472,7 @@ func FakeSysFsGpuContents(sysfsRoot string, devfsRoot string, gpus device.Device
 				return fmt.Errorf("creating fake sysfs PCI driver action file %v, err: %v", actionFile, err)
 			}
 		}
-		for _, class := range []string{"drm", "vfio", "mei"} {
+		for _, class := range []string{"drm", "vfio", "mei", "i2c-dev"} {
 			classDir := path.Join(sysfsRoot, "class", class)
 			if err := os.MkdirAll(classDir, 0750); err != nil {
 				return fmt.Errorf("creating fake sysfs class dir %v, err: %v", classDir, err)

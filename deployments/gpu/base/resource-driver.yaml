@@ -60,9 +60,12 @@ spec:
           mountPath: /var/run/cdi
         - name: sysfs
           mountPath: "/sysfs"
+        #- name: devfs
+        #  mountPath: "/dev"
         - name: xpumd-socket
           mountPath: "/run/xpumd"
         securityContext:
+          # Uncomment devfs volume and volume mount if running without privileged access to /dev
           privileged: true
           capabilities:
             drop: [ "ALL" ]
@@ -88,6 +91,10 @@ spec:
       - name: sysfs
         hostPath:
           path: /sys
+      # Used for discovery when running without privileged access to /dev
+      #- name: devfs
+      #  hostPath:
+      #    path: /dev
       - name: xpumd-socket
         hostPath:
           path: /run/xpumd

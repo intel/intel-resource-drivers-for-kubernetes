@@ -129,7 +129,7 @@ func TestDiscoverMeiDeviceForGPU(t *testing.T) {
 
 			for uid, gpu := range tc.devices {
 				sysfsDeviceDir := filepath.Join(sysfsRoot, "bus", "pci", "drivers", gpu.Driver, gpu.PCIAddress)
-				actualMEIName := DiscoverMEIDeviceForGPU("", sysfsDeviceDir)
+				actualMEIName := DiscoverMEIDeviceForGPU(sysfsDeviceDir)
 				if actualMEIName != tc.expectedMEINames[uid] {
 					t.Errorf("device %q: expected %q, got %q", uid, tc.expectedMEINames[uid], actualMEIName)
 				}

@@ -71,6 +71,39 @@ func TestMEICDIName(t *testing.T) {
 	}
 }
 
+func TestI2CCDIName(t *testing.T) {
+	tests := []struct {
+		name     string
+		device   DeviceInfo
+		expected string
+	}{
+		{
+			name: "Valid I2C name",
+			device: DeviceInfo{
+				UID:     "gpu0",
+				I2CName: "i2c-1",
+			},
+			expected: "intel.com/gpu-i2c=gpu0",
+		},
+		{
+			name: "Missing I2C name",
+			device: DeviceInfo{
+				UID: "gpu0",
+			},
+			expected: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := tt.device.I2CCDIName()
+			if result != tt.expected {
+				t.Errorf("expected %v, got %v", tt.expected, result)
+			}
+		})
+	}
+}
+
 func TestDevicesInfoDeepCopy(t *testing.T) {
 	original := DevicesInfo{
 		"0000-01-02-0-0x1234": {
@@ -252,6 +285,81 @@ func TestDeviceHealth(t *testing.T) {
 			}
 			result := device.Health()
 			if result != tt.expected {
+				t.Errorf("expected %v, got %v", tt.expected, result)
+			}
+		})
+	}
+}
+
+func TestIsDRMBoundIsVFIOBound(t *testing.T) {
+	tests := []struct {
+		name         string
+		device       DeviceInfo
+		expectedDRM  bool
+		expectedVFIO bool
+	}{
+		{
+			name:        "i915",
+			device:      DeviceInfo{Driver: SysfsI915DriverName, CurrentDriver: SysfsI915DriverName},
+			expectedDRM: true,
+		},
+		{
+			name:        "xe",
+			device:      DeviceInfo{Driver: SysfsXeDriverName, CurrentDriver: SysfsXeDriverName},
+			expectedDRM: true,
+		},
+		{
+			name:         "vfio-pci",
+			device:       DeviceInfo{Driver: SysfsI915DriverName, CurrentDriver: SysfsVFIODriverName},
+			expectedVFIO: true,
+		},
+		{
+			name:         "xe-vfio-pci",
+			device:       DeviceInfo{Driver: SysfsXeDriverName, CurrentDriver: SysfsXeVFIODriverName},
+			expectedVFIO: true,
+		},
+		{
+			name:   "unbound, default driver is not considered",
+			device: DeviceInfo{Driver: SysfsXeDriverName, CurrentDriver: ""},
+		},
+		{
+			name:   "unknown driver",
+			device: DeviceInfo{Driver: SysfsXeDriverName, CurrentDriver: "unknown"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if result := tt.device.IsDRMBound(); result != tt.expectedDRM {
+				t.Errorf("IsDRMBound: expected %v, got %v", tt.expectedDRM, result)
+			}
+			if result := tt.device.IsVFIOBound(); result != tt.expectedVFIO {
+				t.Errorf("IsVFIOBound: expected %v, got %v", tt.expectedVFIO, result)
+			}
+		})
+	}
+}
+
+func TestIsGPUClass(t *testing.T) {
+	tests := []struct {
+		name     string
+		classID  string
+		expected bool
+	}{
+		{name: "VGA compatible controller", classID: PCIVGAClassID, expected: true},
+		{name: "display controller", classID: PCIDisplayClassID, expected: true},
+		{name: "processing accelerator", classID: PCIProcessingAcceleratorClassID, expected: true},
+		{name: "3D controller", classID: "0x030200", expected: false},
+		{name: "audio device", classID: "0x040300", expected: false},
+		{name: "udev formatted VGA class", classID: UDEVPCIVGAClassID, expected: false},
+		{name: "udev formatted display class", classID: UDEVPCIDisplayClassID, expected: false},
+		{name: "udev formatted processing accelerator class", classID: UDEVPCIProcessingAcceleratorClassID, expected: false},
+		{name: "empty", classID: "", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if result := IsGPUClass(tt.classID); result != tt.expected {
 				t.Errorf("expected %v, got %v", tt.expected, result)
 			}
 		})

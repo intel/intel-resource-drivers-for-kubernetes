@@ -55,17 +55,13 @@ func TestGPUFakeSysfs(t *testing.T) {
 		testDirs.SysfsRoot,
 		testDirs.DevfsRoot,
 		device.DevicesInfo{
-			"0000-00-02-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card0", MEIName: "mei0", RenderDName: "renderD128", UID: "0000-00-02-0-0x56c0", MaxVFs: 16, Driver: "i915", CurrentDriver: "i915"},
-			"0000-00-03-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card1", MEIName: "mei1", RenderDName: "renderD129", UID: "0000-00-03-0-0x56c0", MaxVFs: 16, Driver: "xe", CurrentDriver: "xe"},
+			"0000-00-02-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card0", MEIName: "mei0", RenderDName: "renderD128", UID: "0000-00-02-0-0x56c0", MaxVFs: 4, Driver: "i915", CurrentDriver: "i915"},
+			"0000-00-03-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card1", MEIName: "mei1", RenderDName: "renderD129", UID: "0000-00-03-0-0x56c0", MaxVFs: 4, Driver: "xe", CurrentDriver: "xe", I2CName: "i2c-0"},
 		},
 		false,
 	); err != nil {
 		t.Errorf("setup error: could not create fake sysfs: %v", err)
 		return
-	}
-
-	if err := os.RemoveAll(testDirs.TestRoot); err != nil {
-		t.Errorf("could not cleanup fake sysfs %v", testDirs.TestRoot)
 	}
 }
 
@@ -257,7 +253,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 			name: "monitoring claim",
 			request: []*resourceapi.ResourceClaim{
 				testhelpers.NewMonitoringClaim(
-					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000"}),
+					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000", "0000-00-05-0-0xe211"}),
 			},
 			expectedResponse: map[types.UID]kubeletplugin.PrepareResult{
 				"uid3": {
@@ -289,6 +285,13 @@ func TestPrepareResourceClaims(t *testing.T) {
 							DeviceName:   "0000-00-04-0-0x0000",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
 							Metadata:     deviceMetadata("0000:00:04.0"),
+						},
+						{
+							Requests:     []string{"monitor"},
+							PoolName:     "node1",
+							DeviceName:   "0000-00-05-0-0xe211",
+							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -337,6 +340,16 @@ func TestPrepareResourceClaims(t *testing.T) {
 							},
 							AdminAccess: true,
 						},
+						{
+							KubeletpluginDevice: kubeletplugin.Device{
+								Requests:     []string{"monitor"},
+								PoolName:     "node1",
+								DeviceName:   "0000-00-05-0-0xe211",
+								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+								Metadata:     deviceMetadata("0000:00:05.0"),
+							},
+							AdminAccess: true,
+						},
 					},
 				},
 			},
@@ -345,7 +358,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 			name: "monitoring claim, one device prepared already",
 			request: []*resourceapi.ResourceClaim{
 				testhelpers.NewMonitoringClaim(
-					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000"}),
+					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000", "0000-00-05-0-0xe211"}),
 			},
 			expectedResponse: map[types.UID]kubeletplugin.PrepareResult{
 				"uid3": {
@@ -377,6 +390,13 @@ func TestPrepareResourceClaims(t *testing.T) {
 							DeviceName:   "0000-00-04-0-0x0000",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
 							Metadata:     deviceMetadata("0000:00:04.0"),
+						},
+						{
+							Requests:     []string{"monitor"},
+							PoolName:     "node1",
+							DeviceName:   "0000-00-05-0-0xe211",
+							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -436,6 +456,16 @@ func TestPrepareResourceClaims(t *testing.T) {
 								DeviceName:   "0000-00-04-0-0x0000",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
 								Metadata:     deviceMetadata("0000:00:04.0"),
+							},
+							AdminAccess: true,
+						},
+						{
+							KubeletpluginDevice: kubeletplugin.Device{
+								Requests:     []string{"monitor"},
+								PoolName:     "node1",
+								DeviceName:   "0000-00-05-0-0xe211",
+								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+								Metadata:     deviceMetadata("0000:00:05.0"),
 							},
 							AdminAccess: true,
 						},
@@ -798,7 +828,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 				"0000-00-03-1-0x56c0": {Model: "0x56c0", MemoryMiB: 8064, DeviceType: "vf", CardName: "card2", RenderDName: "renderD130", UID: "0000-00-03-1-0x56c0", VFIndex: 0, VFProfile: "flex170_m2", ParentUID: "0000-00-03-0-0x56c0", Driver: "i915", CurrentDriver: "i915"},
 				// dummy, no SR-IOV tiles
 				"0000-00-04-0-0x0000": {Model: "0x0000", MemoryMiB: 14248, DeviceType: "gpu", CardName: "card3", MEIName: "mei2", RenderDName: "renderD131", UID: "0000-00-04-0-0x0000", MaxVFs: 16, Driver: "i915", CurrentDriver: "i915"},
-				"0000-00-05-0-0xe211": {Model: "0xe211", MemoryMiB: 24576, DeviceType: "gpu", CardName: "card4", MEIName: "mei3", RenderDName: "renderD128", UID: "0000-00-05-0-0xe211", MaxVFs: 16, Driver: "xe", CurrentDriver: "xe"},
+				"0000-00-05-0-0xe211": {Model: "0xe211", MemoryMiB: 24576, DeviceType: "gpu", CardName: "card4", MEIName: "mei3", RenderDName: "renderD128", UID: "0000-00-05-0-0xe211", MaxVFs: 16, Driver: "xe", CurrentDriver: "xe", I2CName: "i2c-0"},
 				"0000-00-06-0-0xe211": {Model: "0xe211", MemoryMiB: 24576, DeviceType: "gpu", VFIODevice: "vfio0", IOMMUGroup: "15", UID: "0000-00-06-0-0xe211", MaxVFs: 0, Driver: "xe", CurrentDriver: "xe-vfio-pci"},
 			},
 			false,

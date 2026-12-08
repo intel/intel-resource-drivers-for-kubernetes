@@ -34,6 +34,7 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 		expectedError    bool
 		expectedGPUNames []string
 		expectedMEINames []string
+		expectedI2CNames []string
 	}{
 		{
 			name:             "No existing specs, no detected devices",
@@ -42,6 +43,7 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 			expectedError:    false,
 			expectedGPUNames: nil,
 			expectedMEINames: nil,
+			expectedI2CNames: nil,
 		},
 		{
 			name:          "No existing specs, only unbound devices are detected",
@@ -123,42 +125,44 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 			name:          "No existing specs, add two new devices",
 			existingSpecs: nil,
 			detectedDevices: device.DevicesInfo{
-				"0000-0f-00-0-0x56c0": {
-					Model:         "0x56c0",
-					ModelName:     "Flex 170",
-					FamilyName:    "Data Center Flex",
+				"0000-0f-00-0-0xe211": {
+					Model:         "0xe211",
+					ModelName:     "B60",
+					FamilyName:    "Arc Pro B-Series",
 					PCIAddress:    "0000:0f:00.0",
 					MemoryMiB:     8192,
 					DeviceType:    "gpu",
 					CardName:      "card0",
 					MEIName:       "mei0",
+					I2CName:       "i2c-0",
+					NUMANode:      &[]int64{0}[0],
 					RenderDName:   "renderD128",
 					Millicores:    1000,
-					UID:           "0000-0f-00-0-0x56c0",
+					UID:           "0000-0f-00-0-0xe211",
 					MaxVFs:        16,
-					Driver:        "i915",
-					CurrentDriver: "i915",
+					Driver:        "xe",
+					CurrentDriver: "xe",
 				},
-				"0000-0f-00-1-0x56c0": {
+				"0000-03-00-0-0x56c0": {
 					Model:         "0x56c0",
 					ModelName:     "Flex 170",
 					FamilyName:    "Data Center Flex",
-					PCIAddress:    "0000:0f:00.1",
+					PCIAddress:    "0000:03:00.0",
 					MemoryMiB:     8192,
-					DeviceType:    "vf",
-					ParentUID:     "0000-0f-00-0-0x56c0",
+					DeviceType:    "gpu",
 					CardName:      "card1",
 					RenderDName:   "renderD129",
 					Millicores:    1000,
-					UID:           "0000-0f-00-1-0x56c0",
+					UID:           "0000-03-00-0-0x56c0",
 					MaxVFs:        0,
 					Driver:        "i915",
 					CurrentDriver: "i915",
 				},
 			},
 			expectedError:    false,
-			expectedGPUNames: []string{"0000-0f-00-0-0x56c0", "0000-0f-00-1-0x56c0"},
-			expectedMEINames: []string{"0000-0f-00-0-0x56c0"},
+			expectedGPUNames: []string{"0000-0f-00-0-0xe211", "0000-03-00-0-0x56c0"},
+			expectedMEINames: []string{"0000-0f-00-0-0xe211"},
+			expectedI2CNames: []string{"0000-0f-00-0-0xe211"},
 		},
 		{
 			name: "Existing MEI spec is replaced",
@@ -186,6 +190,34 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 			expectedError:    false,
 			expectedGPUNames: []string{"0000-0f-00-0-0x56c0"},
 			expectedMEINames: []string{"0000-0f-00-0-0x56c0"},
+		},
+		{
+			name: "Existing I2C spec is replaced",
+			existingSpecs: []*cdiapi.Spec{
+				{
+					Spec: &specs.Spec{
+						Kind:    device.CDII2CKind,
+						Version: "0.6.0",
+						Devices: []specs.Device{
+							{
+								Name: "i2c-1",
+								ContainerEdits: specs.ContainerEdits{
+									DeviceNodes: []*specs.DeviceNode{
+										{Path: "/dev/i2c-1", HostPath: "/dev/i2c-1", Type: "c"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			detectedDevices: device.DevicesInfo{
+				"0000-0f-00-0-0xe211": {UID: "0000-0f-00-0-0xe211", CardName: "card0", RenderDName: "renderD128", MEIName: "mei0", I2CName: "i2c-0", CurrentDriver: "xe"},
+			},
+			expectedError:    false,
+			expectedGPUNames: []string{"0000-0f-00-0-0xe211"},
+			expectedMEINames: []string{"0000-0f-00-0-0xe211"},
+			expectedI2CNames: []string{"0000-0f-00-0-0xe211"},
 		},
 		{
 			name: "Existing specs, detected devices replace old ones",
@@ -473,6 +505,27 @@ func TestAddDetectedDevicesToCDIRegistry(t *testing.T) {
 			for i := range actualMEINames {
 				if actualMEINames[i] != expectedMEINames[i] {
 					t.Fatalf("expected MEI CDI devices %v, got %v", expectedMEINames, actualMEINames)
+				}
+			}
+
+			/* I2C validation */
+			actualI2CNames := []string{}
+			for _, i2cSpec := range getI2CSpecs(cdiCache) {
+				for _, i2cDevice := range i2cSpec.Devices {
+					actualI2CNames = append(actualI2CNames, i2cDevice.Name)
+				}
+			}
+			sort.Strings(actualI2CNames)
+
+			expectedI2CNames := tt.expectedI2CNames
+			sort.Strings(expectedI2CNames)
+
+			if len(actualI2CNames) != len(expectedI2CNames) {
+				t.Fatalf("expected I2C CDI devices %v, got %v", expectedI2CNames, actualI2CNames)
+			}
+			for i := range actualI2CNames {
+				if actualI2CNames[i] != expectedI2CNames[i] {
+					t.Fatalf("expected I2C CDI devices %v, got %v", expectedI2CNames, actualI2CNames)
 				}
 			}
 		})
