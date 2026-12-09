@@ -21,8 +21,6 @@ cp bin/device-faker /install_root/
 RUN mkdir -p /opt/templates && \
     bin/device-faker gpu -n && \
     mv /tmp/gpu-template-*.json /opt/templates/gpu-template.json && \
-    bin/device-faker gaudi -n && \
-    mv /tmp/gaudi-template-*.json /opt/templates/gaudi-template.json && \
     chmod 644 /opt/templates/*.json
 
 FROM scratch

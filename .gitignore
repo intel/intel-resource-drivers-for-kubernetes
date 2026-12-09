@@ -1,6 +1,5 @@
 /bin/
 /vendor/
-/cmd/kubelet-gaudi-plugin/vendor
 
 # macOS
 .DS_Store

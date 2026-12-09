@@ -18,7 +18,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
-	gaudiDevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gaudi/device"
 	gpuDevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 	helpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/plugintesthelpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/version"
@@ -26,8 +25,7 @@ import (
 
 var (
 	supportedDevices = map[string]bool{
-		"gpu":   true,
-		"gaudi": true,
+		"gpu": true,
 	}
 )
 
@@ -41,9 +39,9 @@ func main() {
 
 func newCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "device-faker <gpu | gaudi>",
+		Use:   "device-faker <gpu>",
 		Short: "device-faker",
-		Long:  "device-faker creates fake sysfs and devfs in /tmp for Intel GPU or Intel Gaudi based on template ",
+		Long:  "device-faker creates fake sysfs and devfs in /tmp for Intel GPU based on template ",
 		Args: func(cmd *cobra.Command, args []string) error {
 			// arguments validation
 			if err := cobra.MinimumNArgs(1)(cmd, args); err != nil {
@@ -85,11 +83,8 @@ func newCommand() *cobra.Command {
 			var err error
 			var driverName string
 
-			switch deviceType {
-			case "gpu":
+			if deviceType == "gpu" {
 				driverName = "gpu.intel.com"
-			case "gaudi":
-				driverName = "gaudi.intel.com"
 			}
 
 			if targetDir == "" {
@@ -103,11 +98,8 @@ func newCommand() *cobra.Command {
 
 			fmt.Println(cmd.Version)
 
-			switch deviceType {
-			case "gpu":
+			if deviceType == "gpu" {
 				err = handleGPUDevices(template, testDirs, realDevices)
-			case "gaudi":
-				err = handleGaudiDevices(template, testDirs, realDevices)
 			}
 			if err != nil {
 				fmt.Printf("ERROR: %v", err)
@@ -158,34 +150,6 @@ func handleGPUDevices(templateFilePath string, testDirs helpers.TestDirsType, re
 	return nil
 }
 
-func handleGaudiDevices(templateFilePath string, testDirs helpers.TestDirsType, realDevices bool) error {
-	devices := make(gaudiDevice.DevicesInfo)
-	devicesBytes, err := os.ReadFile(templateFilePath)
-	if err != nil {
-		return fmt.Errorf("could not read template file %v. Err: %v", templateFilePath, err)
-	}
-
-	if err := json.Unmarshal(devicesBytes, &devices); err != nil {
-		return fmt.Errorf("failed parsing file %v. Err: %v", templateFilePath, err)
-	}
-
-	err = fakesysfs.FakeSysFsGaudiContents(testDirs.TestRoot, testDirs.SysfsRoot, testDirs.DevfsRoot, devices, realDevices)
-	if err != nil {
-		fmt.Printf("could not setup fake filesystem in %v: %v\n", testDirs.TestRoot, err)
-		if err := os.RemoveAll(testDirs.TestRoot); err != nil {
-			fmt.Printf("could not cleanup temp directory %v: %v\n", testDirs.TestRoot, err)
-		}
-		return err
-	}
-
-	fmt.Printf("fake file system: %v\n", testDirs.TestRoot)
-	fmt.Printf("fake sysfs: %v\n", testDirs.SysfsRoot)
-	fmt.Printf("fake devfs: %v\n", testDirs.DevfsRoot)
-	fmt.Printf("fake CDI: %v\n", testDirs.CdiRoot)
-
-	return nil
-}
-
 func createNewTemplate(deviceType string) error {
 	var templateText []byte
 	templateFilePath, err := os.CreateTemp("/tmp/", fmt.Sprintf("%s-template-*.json", deviceType))
@@ -193,8 +157,7 @@ func createNewTemplate(deviceType string) error {
 		fmt.Printf("Could not create temp file for template: %v", err)
 	}
 
-	switch deviceType {
-	case "gpu":
+	if deviceType == "gpu" {
 		templateData := gpuDevice.DevicesInfo{
 			"card0": {
 				UID:           "0000-03-00-0-0x56c0",
@@ -233,29 +196,6 @@ func createNewTemplate(deviceType string) error {
 		templateText, err = json.MarshalIndent(templateData, "", "  ")
 		if err != nil {
 			return fmt.Errorf("GPU template JSON encoding failed. Err: %v", err)
-		}
-	case "gaudi":
-		templateData := gaudiDevice.DevicesInfo{
-			"accel0": {
-				UID:        "0000-a0-00-0-0x1020",
-				PCIAddress: "0000:a0:00.0",
-				Model:      "0x1020",
-				DeviceIdx:  0,
-				ModuleIdx:  0,
-				PCIRoot:    "pci0000:01",
-			},
-			"accel1": {
-				UID:        "0000-b0-00-0-0x1020",
-				PCIAddress: "0000:b0:00.0",
-				Model:      "0x1020",
-				DeviceIdx:  1,
-				ModuleIdx:  1,
-				PCIRoot:    "pci0000:02",
-			},
-		}
-		templateText, err = json.MarshalIndent(templateData, "", "  ")
-		if err != nil {
-			return fmt.Errorf("gaudi template JSON encoding failed. Err: %v", err)
 		}
 	}
 

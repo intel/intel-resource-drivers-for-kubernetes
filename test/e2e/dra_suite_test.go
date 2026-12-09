@@ -23,7 +23,6 @@ import (
 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
 
 	_ "github.com/intel/intel-resource-drivers-for-kubernetes/test/e2e/gpu"
-	_ "github.com/intel/intel-resource-drivers-for-kubernetes/test/e2e/qat"
 )
 
 func init() {

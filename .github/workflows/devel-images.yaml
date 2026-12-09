@@ -21,9 +21,7 @@ jobs:
     strategy:
       matrix:
         target:
-          - gaudi
           - gpu
-          - qat
 
     steps:
     - name: Check out code
