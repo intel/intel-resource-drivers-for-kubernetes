@@ -10,8 +10,8 @@ spec:
         firstAvailable:
           - name: gpu
             deviceClassName: gpu.intel.com
-          - name: gaudi
-            deviceClassName: gaudi.intel.com
+          - name: gpu-vfio
+            deviceClassName: gpu-vfio.intel.com
 ---
 apiVersion: v1
 kind: Pod

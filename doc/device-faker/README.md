@@ -10,7 +10,6 @@ hardware.
 ## Supported accelerators
 
 - GPU
-- Gaudi
 
 ## [device-faker overlay](../../deployments/gpu/overlays/device-faker/)
 
@@ -30,10 +29,10 @@ kubectl apply -k deployments/gpu/overlay/device-faker
 
 ```shell
 $ device-faker -h
-device-faker creates fake sysfs and devfs in /tmp for Intel GPU or Intel Gaudi based on template
+device-faker creates fake sysfs and devfs in /tmp for Intel GPU based on template
 
 Usage:
-  device-faker <gpu | gaudi> [flags]
+  device-faker <gpu> [flags]
 
 Flags:
   -c, --cleanup             Wait for SIGTERM, cleanup before exiting

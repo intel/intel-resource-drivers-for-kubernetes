@@ -14,8 +14,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
-
-	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
 )
 
 // TestPreparedClaimsFiles checks prepared claims JSON read & write helpers.
@@ -30,7 +28,7 @@ func TestPreparedClaimsFiles(t *testing.T) {
 
 	missingPath := "non/existing/file"
 
-	multiClaimV1 := helpers.ClaimPreparations{
+	multiClaimV1 := map[string]kubeletplugin.PrepareResult{
 		"uid1": {Devices: []kubeletplugin.Device{{Requests: []string{"request1"}, DeviceName: "0000-af-00-1-0xabcd", PoolName: "node1", CDIDeviceIDs: []string{"0000-af-00-1-0xabcd"}}}},
 		"uid2": {Devices: []kubeletplugin.Device{{Requests: []string{"request1"}, DeviceName: "0000-af-00-2-0xabcd", PoolName: "node1", CDIDeviceIDs: []string{"0000-af-00-2-0xabcd"}}}},
 		"uid3": {Devices: []kubeletplugin.Device{{Requests: []string{"request1"}, DeviceName: "0000-af-00-3-0xabcd", PoolName: "node1", CDIDeviceIDs: []string{"0000-af-00-3-0xabcd"}}}},

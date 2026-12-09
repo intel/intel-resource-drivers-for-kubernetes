@@ -18,21 +18,11 @@ import (
 	gpuDevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 	gpuDiscovery "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/discovery"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
-
-	gaudiCdihelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gaudi/cdihelpers"
-	gaudiDevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gaudi/device"
-	gaudiDiscovery "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gaudi/discovery"
-
-	npuCdihelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/npu/cdihelpers"
-	npuDevice "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/npu/device"
-	npuDiscovery "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/npu/discovery"
 )
 
 var (
 	supportedDevices = map[string]bool{
-		"gpu":   true,
-		"gaudi": true,
-		"npu":   true,
+		"gpu": true,
 	}
 	version = "v0.4.0"
 )
@@ -52,14 +42,6 @@ func handleDevices(args []string, cdiCache *cdiapi.Cache, namingStyle string, dr
 		switch strings.ToLower(argx) {
 		case "gpu":
 			if err := handleGPUDevices(cdiCache, namingStyle, dryRun); err != nil {
-				return err
-			}
-		case "gaudi":
-			if err := handleGaudiDevices(cdiCache, namingStyle, dryRun); err != nil {
-				return err
-			}
-		case "npu":
-			if err := handleNPUDevices(cdiCache, namingStyle, dryRun); err != nil {
 				return err
 			}
 		default:
@@ -101,7 +83,7 @@ func cobraRunFunc(cmd *cobra.Command, args []string) error {
 	// Fix CDI spec permissions as the default permission (600) prevents
 	// use without root or sudo:
 	// https://github.com/cncf-tags/container-device-interface/issues/224
-	specs := cdiCache.GetVendorSpecs(gpuDevice.CDIVendor) // Vendor is same for both gpu and gaudi
+	specs := cdiCache.GetVendorSpecs(gpuDevice.CDIVendor)
 	for _, spec := range specs {
 		if err := os.Chmod(spec.GetPath(), 0o644); err != nil {
 			return err
@@ -113,7 +95,7 @@ func cobraRunFunc(cmd *cobra.Command, args []string) error {
 
 func newCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "intel-cdi-specs-generator [--cdi-dir=<cdi directory>] [--naming=<style>] <gpu | gaudi | npu>",
+		Use:   "intel-cdi-specs-generator [--cdi-dir=<cdi directory>] [--naming=<style>] <gpu>",
 		Short: "Intel CDI Spec Generator",
 		Long:  "Intel CDI Specs Generator detects supported accelerators and creates CDI specs for them.",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -163,60 +145,6 @@ func handleGPUDevices(cdiCache *cdiapi.Cache, namingStyle string, dryRun bool) e
 	}
 
 	if err := gpuCdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices); err != nil {
-		fmt.Printf("unable to add detected devices to CDI registry: %v", err)
-		return err
-	}
-
-	return nil
-}
-
-func handleGaudiDevices(cdiCache *cdiapi.Cache, namingStyle string, dryRun bool) error {
-	sysfsDir := helpers.GetSysfsRoot(gaudiDevice.SysfsAccelClassPath)
-
-	fmt.Println("Scanning for Gaudi accelerators")
-
-	detectedDevices := gaudiDiscovery.DiscoverDevices(sysfsDir, namingStyle)
-	if len(detectedDevices) == 0 {
-		fmt.Println("No supported devices detected")
-	}
-
-	fmt.Println("Detected supported devices")
-	for gaudiName, gaudi := range detectedDevices {
-		fmt.Printf("Gaudi: %v=%v (%v)\n", gaudiDevice.CDIKind, gaudiName, gaudi.ModelName)
-	}
-
-	if dryRun {
-		return nil
-	}
-
-	if err := gaudiCdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices); err != nil {
-		fmt.Printf("unable to add detected devices to CDI registry: %v", err)
-		return err
-	}
-
-	return nil
-}
-
-func handleNPUDevices(cdiCache *cdiapi.Cache, namingStyle string, dryRun bool) error {
-	sysfsDir := helpers.GetSysfsRoot(npuDevice.SysfsAccelClassPath)
-
-	fmt.Println("Scanning for NPU accelerators")
-
-	detectedDevices := npuDiscovery.DiscoverDevices(sysfsDir, namingStyle)
-	if len(detectedDevices) == 0 {
-		fmt.Println("No supported devices detected")
-	}
-
-	fmt.Println("Detected supported devices")
-	for npuName, npu := range detectedDevices {
-		fmt.Printf("NPU: %v=%v (%v - %v)\n", npuDevice.CDIKind, npuName, npu.PCIAddress, npu.PCIDeviceId)
-	}
-
-	if dryRun {
-		return nil
-	}
-
-	if err := npuCdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices); err != nil {
 		fmt.Printf("unable to add detected devices to CDI registry: %v", err)
 		return err
 	}
