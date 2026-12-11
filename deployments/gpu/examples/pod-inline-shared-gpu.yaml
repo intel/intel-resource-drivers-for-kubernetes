@@ -11,6 +11,9 @@ spec:
       - name: gpu
         exactly:
           deviceClassName: gpu.intel.com
+#          selectors:
+#          - cel:
+#              expression: device.attributes["gpu.intel.com"].driver == 'i915'
           capacity:
             requests:
               millicores: 500
@@ -24,7 +27,7 @@ spec:
   containers:
   - name: with-resource
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/dri/ && sleep 60"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/dri/ && sleep 1h & wait"]
     resources:
       claims:
       - name: resource
@@ -41,7 +44,7 @@ spec:
   containers:
   - name: with-resource
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/dri/ && sleep 60"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/dri/ && sleep 1h & wait"]
     resources:
       claims:
       - name: resource
