@@ -4,8 +4,6 @@ CAUTION: This is a beta / non-production software, do not use on production clus
 
 ## This repository containes following resource drivers:
 
-- [GPU](doc/gpu/README.md)
-- [Gaudi](doc/gaudi/README.md)
 - [QAT](doc/qat/README.md)
 
 ## Glossary
@@ -45,18 +43,16 @@ Typical release cadence is quarterly. During the release creation the project's 
 deployment files etc. will be changed to point to the newly created version.
 
 Once the content is available in the main branch and validation PASSes, release branch will be
-created (e.g. gpu-release-v0.2.0). The HEAD of release branch will also be tagged with the corresponding
-tag (e.g. gpu-v0.2.0).
+created (e.g. qat-release-v0.2.0). The HEAD of release branch will also be tagged with the corresponding
+tag (e.g. qat-v0.2.0).
 
 During the release creation, the project's documentation, deployment files etc. will be changed to
 point to the newly created version.
 
-Patch releases (e.g. gaudi-v0.1.1) are done on a need basis if there are security issues or minor fixes
+Patch releases (e.g. qat-v0.1.1) are done on a need basis if there are security issues or minor fixes
 for specific supported version. Fixes are always cherry-picked from the main branch to the release
 branches.
 
 ## Licensing
 
-The sources are licensed under the "Apache 2.0" license. All the binaries except the `kubelet-gaudi-plugin` are licensed under the "Apache 2.0" license. The `kubelet-gaudi-plugin` binary
-links against `gohlml` which is licensed under (SPDX-License-Identifier) "GPL-2.0-or-later", and as
-a result of that the `kubelet-gaudi-plugin` binary is also licensed under "GPL-2.0-or-later".
+The sources and binaries are licensed under the "Apache 2.0" license.
