@@ -10,14 +10,24 @@ permissions:
   pull-requests: read
 
 jobs:
-  test-containerized:
+  lint-and-test:
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
       uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-    - name: Build test image
-      run: make test-image
-    - name: Run lint in container
-      run: make lint-containerized
-    - name: Run tests in container
-      run: TEST_TARGET=coverage-check make test-containerized
+    - name: Set up Go
+      uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      with:
+        go-version-file: go.mod
+    - name: Install yamllint and shellcheck
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y yamllint shellcheck
+    - name: Run golangci-lint
+      uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      with:
+        version: v2.11.4
+    - name: Run other checks
+      run: make check
+    - name: Run tests with coverage check
+      run: make coverage-check

@@ -26,10 +26,10 @@ gpu: $(GPU_BINARIES)
 
 bin/kubelet-gpu-plugin: cmd/kubelet-gpu-plugin/*.go $(GPU_COMMON_SRC)
 	CGO_ENABLED=0 GOOS=linux GOARCH=${ARCH} \
-	  go build -a -ldflags "${GPU_LDFLAGS}" -mod vendor -o $@ ./cmd/kubelet-gpu-plugin
+	  go build -a -ldflags "${GPU_LDFLAGS}" -o $@ ./cmd/kubelet-gpu-plugin
 
 .PHONY: gpu-container-build
-gpu-container-build: cleanall vendor
+gpu-container-build: cleanall
 	@echo "Building GPU resource drivers container..."
 	$(DOCKER) build --pull --platform="linux/$(ARCH)" \
 	-t $(GPU_IMAGE_TAG) \
