@@ -7,12 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       chart_type:
-        description: 'Chart type to release: gpu, gaudi, qat'
+        description: 'Chart type to release: qat'
         required: true
         type: choice
         options:
-          - gpu
-          - gaudi
           - qat
       allow_overwrite:
         description: 'Allow overwriting an already published chart version'

@@ -15,7 +15,7 @@ sudo -E kubeadm init --config hack/clusterconfig.yaml
 
 | FeatureGate | Components to enable in | Details | Use case |
 |-------------|-------------------------|---------|----------|
-| DRAExtendedResource | apiserver, scheduler, kubelet | [KEP-5004 link](https://github.com/kubernetes/enhancements/tree/master/keps/sig-scheduling/5004-dra-extended-resource) | Allows allocating DRA resources through `resources` section similar to native resources, [example](../../deployments/gpu/examples/deployment-extended-resources.yaml). |
+| DRAExtendedResource | apiserver, scheduler, kubelet | [KEP-5004 link](https://github.com/kubernetes/enhancements/tree/master/keps/sig-scheduling/5004-dra-extended-resource) | Allows allocating DRA resources through `resources` section similar to native resources. |
 | DRADeviceTaints | apiserver, controller-manager, scheduler | [KEP-5055 link](https://github.com/kubernetes/enhancements/tree/master/keps/sig-scheduling/5055-dra-device-taints-and-tolerations) | Allows restricting scheduling and execution of Pods on tainted DRA devices. |
 | DRAAdminAccess | apiserver, controller-manager, scheduler | [KEP-5018 link](https://github.com/kubernetes/enhancements/tree/master/keps/sig-auth/5018-dra-adminaccess) | Allows administrative access in parallel to workload access, e.g. maintenance, monitoring. |
 | DRAPartitionableDevices | apiserver, scheduler | [KEP-4815 link](https://github.com/kubernetes/enhancements/tree/master/keps/sig-scheduling/4815-dra-partitionable-devices) | Allows partial allocations of DRA resources. |

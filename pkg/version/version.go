@@ -39,15 +39,3 @@ Platform:           %v/%v`,
 		runtime.GOARCH,
 	)
 }
-
-func GetVersion() string {
-	return version
-}
-
-func GetGitCommit() string {
-	return gitCommit
-}
-
-func GetBuildDate() string {
-	return buildDate
-}

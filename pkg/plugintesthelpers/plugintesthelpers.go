@@ -86,54 +86,11 @@ func CleanupTest(t *testing.T, testname string, testRoot string) {
 	}
 }
 
-func NewMonitoringClaim(claimNs, claimName, claimUID, requestName, driverName, pool string, allocatedDevices []string) *resourcev1.ResourceClaim {
-	claim := NewClaim(claimNs, claimName, claimUID, requestName, driverName, pool, driverName, allocatedDevices, true)
-	claim.Spec.Devices.Requests[0].Exactly.AdminAccess = &[]bool{true}[0]
-	claim.Spec.Devices.Requests[0].Exactly.AllocationMode = "All"
-
-	return claim
-}
-
 // TODO: Test also >1 Count and different AlloctionModes + Selectors.
 // See: https://pkg.go.dev/k8s.io/api/resource/v1#ExactDeviceRequest
 func NewClaim(claimNs, claimName, claimUID, requestName, driverName, pool, deviceClass string, allocatedDevices []string, adminAccess bool) *resourcev1.ResourceClaim {
 	claim := newClaim(claimNs, claimName, claimUID, requestName, driverName, pool, requestName, allocatedDevices, &adminAccess)
 	claim.Spec.Devices.Requests[0].Exactly = &resourcev1.ExactDeviceRequest{DeviceClassName: deviceClass, Count: 1}
-
-	return claim
-}
-
-// SubRequest describes a single entry of a firstAvailable prioritized list.
-type SubRequest struct {
-	Name        string
-	DeviceClass string
-}
-
-// NewClaimFirstAvailable returns a ResourceClaim with one firstAvailable
-// (prioritized list) device request.
-// See: https://pkg.go.dev/k8s.io/api/resource/v1#DeviceRequest
-func NewClaimFirstAvailable(
-	claimNs, claimName, claimUID, requestName, driverName, pool string,
-	subRequests []SubRequest, selected int, allocatedDevices []string) *resourcev1.ResourceClaim {
-
-	firstAvailable := []resourcev1.DeviceSubRequest{}
-	for _, subRequest := range subRequests {
-		firstAvailable = append(firstAvailable, resourcev1.DeviceSubRequest{
-			Name:            subRequest.Name,
-			DeviceClassName: subRequest.DeviceClass,
-			Count:           1,
-		})
-	}
-
-	// Allocation result of a firstAvailable request always refers to the
-	// selected subrequest, not to the request itself.
-	allocatedRequestName := requestName
-	if selected >= 0 && selected < len(subRequests) {
-		allocatedRequestName = requestName + "/" + subRequests[selected].Name
-	}
-
-	claim := newClaim(claimNs, claimName, claimUID, requestName, driverName, pool, allocatedRequestName, allocatedDevices, nil)
-	claim.Spec.Devices.Requests[0].FirstAvailable = firstAvailable
 
 	return claim
 }
