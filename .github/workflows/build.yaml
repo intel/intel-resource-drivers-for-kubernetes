@@ -15,9 +15,7 @@ jobs:
     strategy:
       matrix:
         target:
-          - gaudi-container-build
           - gpu-container-build
-          - qat-container-build
 
     steps:
       - name: Checkout code

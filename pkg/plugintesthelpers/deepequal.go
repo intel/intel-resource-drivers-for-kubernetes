@@ -11,41 +11,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
-
-	helpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
 )
-
-// DeepEqualPreparedClaims compares two ClaimPreparations to match.
-// It is built on top of reflect.DeepEqual, but compares error fields
-// by their error message only.
-func DeepEqualPreparedClaims(a, b helpers.ClaimPreparations) bool {
-
-	if len(a) != len(b) {
-		return false
-	}
-
-	for uid, claimA := range a {
-		claimB, exists := b[uid]
-		if !exists {
-			return false
-		}
-
-		if !reflect.DeepEqual(claimA.Devices, claimB.Devices) {
-			return false
-		}
-
-		if claimA.Err == nil && claimB.Err != nil || claimA.Err != nil && claimB.Err == nil {
-			return false
-		}
-
-		if claimA.Err != nil && claimB.Err != nil && claimA.Err.Error() != claimB.Err.Error() {
-			return false
-		}
-	}
-
-	return true
-
-}
 
 // DeepEqualErrorMap compares two error maps to match.
 // It exists because reflect.DeepEqual cannot be used easily in testing

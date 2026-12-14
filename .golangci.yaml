@@ -1,6 +1,10 @@
 version: "2"
 run:
   tests: true
+  timeout: 4m
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
 linters:
   enable:
     - asciicheck
