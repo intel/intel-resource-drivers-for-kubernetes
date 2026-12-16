@@ -38,7 +38,16 @@ func TestPodObjClaims(t *testing.T) {
 	}
 
 	pod.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{Name: "template", ResourceClaimName: ptr.To("pod1-template-abcde")}}
-	expected := []string{"ns1/claim1", "ns1/pod1-template-abcde"}
+	if claims := podObjClaims(pod); !reflect.DeepEqual(claims, []string{"ns1/claim1", "ns1/pod1-template-abcde"}) {
+		t.Errorf("unexpected claims before the extended resource claim is generated: %v", claims)
+	}
+
+	// Claim generated for the extended resource requests.
+	pod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{
+		ResourceClaimName: "pod1-extended-resources-fghij",
+		RequestMappings:   []corev1.ContainerExtendedResourceRequest{{ContainerName: "ctr", ResourceName: "gpu.intel.com/xe", RequestName: "container-0-request-0"}},
+	}
+	expected := []string{"ns1/claim1", "ns1/pod1-extended-resources-fghij", "ns1/pod1-template-abcde"}
 	if claims := podObjClaims(pod); !reflect.DeepEqual(claims, expected) {
 		t.Errorf("unexpected claims: %v, expected %v", claims, expected)
 	}
@@ -138,6 +147,20 @@ func TestPodWatcher(t *testing.T) {
 	}
 	expectChange(claim1Name)
 	expectPods([]claimPod{})
+
+	// Pod that requests an extended resource backed by DRA, with the claim
+	// generated after the Pod is created.
+	pod3 := newTestPod("pod3")
+	if _, err := client.CoreV1().Pods("ns1").Create(ctx, pod3, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to create Pod: %v", err)
+	}
+	expectNoChange()
+	pod3.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: "claim1"}
+	if _, err := client.CoreV1().Pods("ns1").UpdateStatus(ctx, pod3, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("failed to update Pod: %v", err)
+	}
+	expectChange(claim1Name)
+	expectPods([]claimPod{{Namespace: "ns1", Name: "pod3", UID: "pod3-uid"}})
 
 	// Pod without claims is ignored.
 	if err := client.CoreV1().Pods("ns1").Delete(ctx, "other", metav1.DeleteOptions{}); err != nil {
