@@ -86,6 +86,61 @@ func TestDiscoverMeiDeviceForGPU(t *testing.T) {
 			},
 		},
 		{
+			name: "falls back to glob when class dir is absent completely",
+			devices: device.DevicesInfo{
+				"0000-00-02-0-0x56c0": {
+					UID:           "0000-00-02-0-0x56c0",
+					Model:         "0x56c0",
+					PCIAddress:    "0000:00:02.0",
+					PCIRoot:       "pci0000:00",
+					CardName:      "card0",
+					RenderDName:   "renderD128",
+					MemoryMiB:     8192,
+					DeviceType:    device.GpuDeviceType,
+					Driver:        device.SysfsI915DriverName,
+					CurrentDriver: device.SysfsI915DriverName,
+					MEIName:       "mei9",
+				},
+			},
+			postSetup: func(t *testing.T, sysfsRoot string) {
+				if err := os.RemoveAll(filepath.Join(sysfsRoot, device.SysfsMEIpath)); err != nil {
+					t.Fatalf("removing class directory to force fallback: %v", err)
+				}
+			},
+			expectedMEINames: map[string]string{
+				"0000-00-02-0-0x56c0": "mei9",
+			},
+		},
+		{
+			name: "ignores malformed device name",
+			devices: device.DevicesInfo{
+				"0000-00-02-0-0x56c0": {
+					UID:           "0000-00-02-0-0x56c0",
+					Model:         "0x56c0",
+					PCIAddress:    "0000:00:02.0",
+					PCIRoot:       "pci0000:00",
+					CardName:      "card0",
+					RenderDName:   "renderD128",
+					MemoryMiB:     8192,
+					DeviceType:    device.GpuDeviceType,
+					Driver:        device.SysfsI915DriverName,
+					CurrentDriver: device.SysfsI915DriverName,
+					MEIName:       "mei9",
+				},
+			},
+			postSetup: func(t *testing.T, sysfsRoot string) {
+				if err := os.Rename(
+					filepath.Join(sysfsRoot, "devices", "pci0000:00", "0000:00:02.0", "i915.mei-gscfi.2304", "mei", "mei9"),
+					filepath.Join(sysfsRoot, "devices", "pci0000:00", "0000:00:02.0", "i915.mei-gscfi.2304", "mei", "meiiii9"),
+				); err != nil {
+					t.Fatalf("renaming mei device symlink to force fallback: %v", err)
+				}
+			},
+			expectedMEINames: map[string]string{
+				"0000-00-02-0-0x56c0": "",
+			},
+		},
+		{
 			name: "returns empty when mei is not present",
 			devices: device.DevicesInfo{
 				"0000-00-02-0-0x56c0": {
@@ -118,7 +173,7 @@ func TestDiscoverMeiDeviceForGPU(t *testing.T) {
 			sysfsRoot := testDirs.SysfsRoot
 			devfsRoot := testDirs.DevfsRoot
 			t.Setenv(helpers.SysfsEnvVarName, sysfsRoot)
-
+			t.Log("sysfsRoot:", sysfsRoot)
 			if err := fakesysfs.FakeSysFsGpuContents(sysfsRoot, devfsRoot, tc.devices, false); err != nil {
 				t.Fatalf("creating fake sysfs: %v", err)
 			}

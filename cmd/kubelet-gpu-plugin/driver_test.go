@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/containers/nri-plugins/pkg/udev"
@@ -117,6 +118,26 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 		return nil, fmt.Errorf("type assertion failed: expected driver, got %T", driver)
 	}
 	return driver, err
+}
+
+func TestNewDriverWrongFlags(t *testing.T) {
+	type nonGPUFlagsT struct {
+		SomeFlag bool
+	}
+
+	nonGPUFlags := &nonGPUFlagsT{}
+	config := &helpers.Config{
+		CommonFlags: &helpers.Flags{},
+		Coreclient:  kubefake.NewClientset(),
+		DriverFlags: nonGPUFlags,
+	}
+
+	expectedErr := "get GPU flags: could not parse driver flags as GPUFlags (got type: *main.nonGPUFlagsT)"
+	drv, err := newDriver(context.TODO(), config)
+	errorCheck(t, t.Name(), expectedErr, err)
+	if drv != nil {
+		t.Errorf("expected no driver on failure, got: %+v", drv)
+	}
 }
 
 func TestPrepareResourceClaims(t *testing.T) {
@@ -1933,6 +1954,71 @@ func TestNewDriverErrors(t *testing.T) {
 			errorCheck(t, tt.name, tt.expectedErr, err)
 			if drv != nil {
 				t.Errorf("expected no driver on failure, got: %+v", drv)
+			}
+		})
+	}
+}
+
+func TestNewDriverOTLPMetrics(t *testing.T) {
+	tests := []struct {
+		name          string
+		otlpMetrics   bool
+		exporter      string
+		expectMetrics bool
+	}{
+		{name: "enabled", otlpMetrics: true, expectMetrics: true},
+		{name: "disabled"},
+		// Pods are not watched when metrics are not exported.
+		{name: "enabled with none exporter", otlpMetrics: true, exporter: "none"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+			// Collector is unreachable, exporters connect lazily.
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+			t.Setenv("OTEL_METRICS_EXPORTER", tt.exporter)
+
+			config, err := newTestDriverConfig(testDirs, &GPUFlags{MaxGPUShares: DefaultMaxGPUShares, OTLPMetrics: tt.otlpMetrics})
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+
+			helperDriver, err := newDriver(context.TODO(), config)
+			if err != nil {
+				t.Fatalf("failed to create driver: %v", err)
+			}
+			drv, ok := helperDriver.(*driver)
+			if !ok {
+				t.Fatalf("unexpected driver type %T", helperDriver)
+			}
+			defer func() {
+				// Do not wait for the final export to the unreachable collector.
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				_ = drv.Shutdown(ctx)
+			}()
+
+			if (drv.claimMetrics != nil) != tt.expectMetrics {
+				t.Errorf("expected claim metrics: %v, got: %v", tt.expectMetrics, drv.claimMetrics)
+			}
+			if (drv.podWatcher != nil) != tt.expectMetrics {
+				t.Fatalf("expected Pod watcher: %v, got: %v", tt.expectMetrics, drv.podWatcher)
+			}
+			if !tt.expectMetrics {
+				return
+			}
+
+			// Pod watcher is started and lists the Pods of the node.
+			syncCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if !cache.WaitForCacheSync(syncCtx.Done(), drv.podWatcher.informer.HasSynced) {
+				t.Error("Pod watcher did not sync")
 			}
 		})
 	}

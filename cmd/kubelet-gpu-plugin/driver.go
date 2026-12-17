@@ -117,6 +117,8 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 		}
 
 		// Pods are not needed when the exporter is set to none.
+		// Check is needed because the env vars might override default otel autoexport behavior,
+		// and exporter might be set to none, in which case claimMetrics would be nil.
 		if driver.claimMetrics != nil {
 			driver.podWatcher = podWatcher
 			if err := driver.podWatcher.start(ctx); err != nil {

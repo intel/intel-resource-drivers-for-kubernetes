@@ -46,7 +46,7 @@ func DiscoverMEIDeviceForGPU(sysfsDeviceDir string) string {
 }
 
 func discoverMEIDeviceFromClassMEI(sysfsDeviceDir string) string {
-	meiClassDir := path.Join(helpers.GetSysfsRoot(device.SysfsMEIpath), device.SysfsMEIpath)
+	meiClassDir := path.Join(helpers.GetSysfsRoot(""), device.SysfsMEIpath)
 	entries, err := os.ReadDir(meiClassDir)
 	if err != nil {
 		return ""
