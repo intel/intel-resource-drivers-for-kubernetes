@@ -1847,6 +1847,9 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
 					t.Errorf("expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
 				}
+				if !gpuCDIDeviceExists(t, drv.state, deviceUID) {
+					t.Errorf("expected GPU CDI device of used disappeared device %v to be kept", deviceUID)
+				}
 			},
 		},
 		{
@@ -1918,6 +1921,12 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 			fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
 			allocatable[deviceUID] = initialDevice.DeepCopy()
 			drv.state.Prepared = ClaimPreparations{}
+			if err := cdihelpers.RemoveDevices(drv.state.CdiCache, []string{deviceUID}); err != nil {
+				t.Fatalf("setup error: could not remove CDI device: %v", err)
+			}
+			if err := cdihelpers.UpdateGPUDevices(drv.state.CdiCache, []*device.DeviceInfo{initialDevice.DeepCopy()}, drv.state.SkipVFIOLegacy); err != nil {
+				t.Fatalf("setup error: could not restore CDI device: %v", err)
+			}
 			if tc.setup != nil {
 				tc.setup(t)
 			}
@@ -2172,6 +2181,7 @@ func TestUnprepareResourceClaimsCleanup(t *testing.T) {
 	}
 }
 
+//nolint:cyclop // test code
 func TestUnprepareRemovesAbsentDevice(t *testing.T) {
 	const (
 		deviceUID  = "0000-00-02-0-0x56c0"
@@ -2227,6 +2237,9 @@ func TestUnprepareRemovesAbsentDevice(t *testing.T) {
 		t.Fatal("expected absent device still in use to stay in allocatable devices")
 	} else if health := allocatableDevice.HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
 		t.Errorf("expected absent device still in use to stay tainted, got: %+v", allocatableDevice.HealthStatus)
+	}
+	if !gpuCDIDeviceExists(t, drv.state, deviceUID) {
+		t.Errorf("expected GPU CDI device of absent device still in use %v to be kept", deviceUID)
 	}
 
 	// Last claim using the device is unprepared, the device is removed.
