@@ -603,10 +603,19 @@ func (s *nodeState) RefreshDeviceOnDriverEvent(pciAddress, expectedDriver string
 	case cachedDeviceInfoErr != nil && discoveredDeviceInfoErr != nil:
 		klog.Errorf("Device with PCI address %s is not discoverable and was not in allocatable devices: %v. Is sysfs mounted correctly at %v?", pciAddress, discoveredDeviceInfoErr, s.SysfsRoot)
 	case cachedDeviceInfoErr == nil && discoveredDeviceInfoErr != nil:
-		// TODO: check if it was a VF and remove from slice.
-		klog.Warningf("Previously discoverable device with PCI address %s is no longer discoverable, tainting it.", pciAddress)
-		cachedDeviceInfo.HealthStatus[device.HealthStatusDeviceAbsent] = device.HealthUnhealthy
 		needToPublish = true
+		if s.isDeviceInPreparedClaims(pciAddress, "") {
+			// Keep the device in the ResourceSlice so that the workload using it can see why it fails.
+			klog.Warningf("Previously discoverable device with PCI address %s is no longer discoverable and is in use, tainting it.", pciAddress)
+			cachedDeviceInfo.HealthStatus[device.HealthStatusDeviceAbsent] = device.HealthUnhealthy
+			break
+		}
+
+		klog.Infof("Previously discoverable device with PCI address %s is no longer discoverable and is not in use, removing it.", pciAddress)
+		s.removeAllocatableByPCIAddress(pciAddress)
+		if err := cdihelpers.RemoveDevices(s.CdiCache, []string{cachedDeviceInfo.UID}); err != nil {
+			return needToPublish, fmt.Errorf("failed to remove device %v from CDI registry: %v", cachedDeviceInfo.UID, err)
+		}
 	case cachedDeviceInfoErr != nil && discoveredDeviceInfoErr == nil:
 		klog.Infof("Previously undiscoverable device with PCI address %s found. Adding to allocatable devices. Device info: %+v", pciAddress, discoveredDeviceInfo)
 		// Add to allocatable, CDI, indicate need to publish ResourceSlice.
@@ -955,6 +964,37 @@ func (s *nodeState) getAllocatableByPCIAddress(pciAddress string) (*device.Devic
 	return nil, fmt.Errorf("no device found with PCI address %s", pciAddress)
 }
 
+// removeAllocatableByPCIAddress removes the device with given PCI address from allocatable devices.
+// The caller is expected to hold the nodeState lock.
+func (s *nodeState) removeAllocatableByPCIAddress(pciAddress string) {
+	// nolint:forcetypeassert
+	allocatable := s.Allocatable.(map[string]*device.DeviceInfo)
+
+	for deviceName, deviceInfo := range allocatable {
+		if deviceInfo.PCIAddress == pciAddress {
+			delete(allocatable, deviceName)
+		}
+	}
+}
+
+// isDeviceInPreparedClaims returns true if the device with given PCI address is used by any
+// prepared claim other than ignoredClaimUID, including claims with adminAccess.
+// The caller is expected to hold the nodeState lock.
+func (s *nodeState) isDeviceInPreparedClaims(pciAddress string, ignoredClaimUID types.UID) bool {
+	for claimUID, claimPreparation := range s.Prepared {
+		if claimUID == ignoredClaimUID {
+			continue
+		}
+		for _, preparedDevice := range claimPreparation.PreparedDevices {
+			if preparedPCIAddress, found := s.preparedDevicePCIAddress(preparedDevice); found && preparedPCIAddress == pciAddress {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 func (s *nodeState) changeKernelDriver(pciAddress, driverName string) error {
 	klog.V(5).Infof("Changing driver for device %v to %v", pciAddress, driverName)
 	supportedDrivers := map[string]struct{}{
@@ -1052,6 +1092,17 @@ func (s *nodeState) unprepareDevices(claimUID types.UID) bool {
 		if allocatableDevice.HealthStatus[device.HealthStatusUnexpectedDriver] == device.HealthUnhealthy {
 			klog.Infof("Cleaning up %v taint from device %v", device.HealthStatusUnexpectedDriver, allocatableDevice.PCIAddress)
 			allocatableDevice.HealthStatus[device.HealthStatusUnexpectedDriver] = device.HealthHealthy
+			needToPublishSlice = true
+		}
+
+		// The device disappeared while in use and was kept in the ResourceSlice tainted, remove it once it is no longer used.
+		if allocatableDevice.HealthStatus[device.HealthStatusDeviceAbsent] == device.HealthUnhealthy &&
+			!s.isDeviceInPreparedClaims(allocatableDevice.PCIAddress, claimUID) {
+			klog.Infof("Removing absent device %v that is no longer in use", allocatableDevice.PCIAddress)
+			s.removeAllocatableByPCIAddress(allocatableDevice.PCIAddress)
+			if err := cdihelpers.RemoveDevices(s.CdiCache, []string{allocatableDevice.UID}); err != nil {
+				klog.Errorf("failed to remove absent device %v from CDI registry: %v", allocatableDevice.UID, err)
+			}
 			needToPublishSlice = true
 		}
 	}

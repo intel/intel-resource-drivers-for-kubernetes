@@ -1790,6 +1790,14 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 	}
 	initialDevice := allocatable[deviceUID].DeepCopy()
 
+	prepareDeviceInClaim := func() {
+		drv.state.Prepared = ClaimPreparations{
+			"claim-uid": {PreparedDevices: []PreparedDevice{{
+				KubeletpluginDevice: kubeletplugin.Device{PoolName: drv.state.NodeName, DeviceName: deviceUID},
+			}}},
+		}
+	}
+
 	testcases := []struct {
 		name       string
 		pciAddress string
@@ -1806,10 +1814,30 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 			expectedPublish: false,
 		},
 		{
-			name:       "cached device disappeared from sysfs is tainted",
+			name:       "unused cached device disappeared from sysfs is removed",
 			pciAddress: pciAddress,
 			udevDriver: device.SysfsXeDriverName,
 			setup: func(t *testing.T) {
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+					t.Fatalf("setup error: could not remove fake device: %v", err)
+				}
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if _, found := allocatable[deviceUID]; found {
+					t.Errorf("expected unused disappeared device to be removed from allocatable devices: %+v", allocatable)
+				}
+				if gpuCDIDeviceExists(t, drv.state, deviceUID) {
+					t.Errorf("expected GPU CDI device of unused disappeared device %v to be removed", deviceUID)
+				}
+			},
+		},
+		{
+			name:       "used cached device disappeared from sysfs is tainted",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				prepareDeviceInClaim()
 				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
 					t.Fatalf("setup error: could not remove fake device: %v", err)
 				}
@@ -1846,6 +1874,7 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 			pciAddress: pciAddress,
 			udevDriver: device.SysfsXeDriverName,
 			setup: func(t *testing.T) {
+				prepareDeviceInClaim()
 				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
 					t.Fatalf("setup error: could not remove fake device: %v", err)
 				}
@@ -1888,6 +1917,7 @@ func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
 			// Every case starts from the discovered and cached device.
 			fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
 			allocatable[deviceUID] = initialDevice.DeepCopy()
+			drv.state.Prepared = ClaimPreparations{}
 			if tc.setup != nil {
 				tc.setup(t)
 			}
@@ -2139,5 +2169,78 @@ func TestUnprepareResourceClaimsCleanup(t *testing.T) {
 				t.Errorf("expected %v health status %q, got: %+v", device.HealthStatusUnexpectedDriver, tt.expectedUnexpectedDriverHealth, allocatable[deviceUID].HealthStatus)
 			}
 		})
+	}
+}
+
+func TestUnprepareRemovesAbsentDevice(t *testing.T) {
+	const (
+		deviceUID  = "0000-00-02-0-0x56c0"
+		pciAddress = "0000:00:02.0"
+	)
+
+	testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+	defer testhelpers.CleanupTest(t, "TestUnprepareRemovesAbsentDevice", testDirs.TestRoot)
+	if err != nil {
+		t.Fatalf("setup error: %v", err)
+	}
+	t.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+
+	fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+
+	preparedClaim := ClaimPreparation{PreparedDevices: []PreparedDevice{
+		{KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request1"}, PoolName: "node1", DeviceName: deviceUID}},
+	}}
+	preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+	if err := WritePreparedClaimsToFile(preparedClaimsFilePath, ClaimPreparations{"uid1": preparedClaim, "uid2": preparedClaim}); err != nil {
+		t.Fatalf("setup error: could not write prepared claims to file: %v", err)
+	}
+
+	drv, err := getFakeDriver(testDirs)
+	if err != nil {
+		t.Fatalf("could not create fake driver: %v", err)
+	}
+	defer func() { _ = drv.Shutdown(context.TODO()) }()
+	drv.state.SysfsRoot = testDirs.SysfsRoot
+
+	//nolint:forcetypeassert
+	allocatable := drv.state.Allocatable.(map[string]*device.DeviceInfo)
+
+	if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+		t.Fatalf("setup error: could not remove fake device: %v", err)
+	}
+	if _, err := drv.state.RefreshDeviceOnDriverEvent(pciAddress, ""); err != nil {
+		t.Fatalf("setup error: could not refresh disappeared device: %v", err)
+	}
+	if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+		t.Fatalf("setup error: expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
+	}
+
+	// Device is still used by the other claim, it stays tainted.
+	needToPublish, err := drv.state.Unprepare(context.TODO(), "uid1")
+	if err != nil {
+		t.Fatalf("unexpected error unpreparing first claim: %v", err)
+	}
+	if needToPublish {
+		t.Error("expected no ResourceSlice publishing needed while absent device is still in use")
+	}
+	if allocatableDevice, found := allocatable[deviceUID]; !found {
+		t.Fatal("expected absent device still in use to stay in allocatable devices")
+	} else if health := allocatableDevice.HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+		t.Errorf("expected absent device still in use to stay tainted, got: %+v", allocatableDevice.HealthStatus)
+	}
+
+	// Last claim using the device is unprepared, the device is removed.
+	needToPublish, err = drv.state.Unprepare(context.TODO(), "uid2")
+	if err != nil {
+		t.Fatalf("unexpected error unpreparing second claim: %v", err)
+	}
+	if !needToPublish {
+		t.Error("expected ResourceSlice publishing needed after absent device removal")
+	}
+	if _, found := allocatable[deviceUID]; found {
+		t.Errorf("expected absent device no longer in use to be removed from allocatable devices: %+v", allocatable)
+	}
+	if gpuCDIDeviceExists(t, drv.state, deviceUID) {
+		t.Errorf("expected GPU CDI device of removed absent device %v to be removed", deviceUID)
 	}
 }
