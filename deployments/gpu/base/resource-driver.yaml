@@ -21,6 +21,7 @@ spec:
       - name: kubelet-plugin
         image: ghcr.io/intel/intel-gpu-resource-driver:latest
         command: ["/kubelet-gpu-plugin"]
+        args: ["--otlp-metrics=false"]
         ports:
         - name: healthcheck
           containerPort: 51516
@@ -39,6 +40,10 @@ spec:
           periodSeconds: 30
           timeoutSeconds: 10
         env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "http://otel-collector.default.svc.cluster.local:4318"
+        - name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: "http/protobuf"
         - name: NODE_NAME
           valueFrom:
             fieldRef:

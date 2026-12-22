@@ -13,7 +13,7 @@ image:
   repository: ghcr.io/intel
   name: intel-gpu-resource-driver
   pullPolicy: IfNotPresent
-  tag: "v0.12.1"
+  tag: "v0.13.0"
 
 serviceAccount:
   create: true
@@ -53,6 +53,8 @@ kubeletPlugin:
     enabled: true
     # Only critical errors should result in tainting the device and evicting Pods from using the GPU.
     ignoreHealthWarning: true
+    # Allow waiting for xpumd indefinitely.
+    optional: false
 
 
   manageBinding:
@@ -80,6 +82,20 @@ kubeletPlugin:
       effect: "NoSchedule"
   affinity: {}
 
+  otlpMetrics:
+    # Change to true to let the kubelet-plugin export GPU preparation metrics to the OTLP receiver.
+    enabled: false
+    # OTLP receiver endpoint for the kubelet-plugin to send metrics to.
+    # Typical alternatives are:
+    # - for Prometheus OTLP receiver
+    # endpoint: "http://prometheus-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090/api/v1/otlp"
+    # protocol: "http/protobuf"
+    # - for XPUM Daemon (See xpumd.otlpReceiver.enabled below):
+    # endpoint: "unix:///run/xpumd/otlp-grpc.sock"
+    # protocol: "grpc"
+    # - default: OpenTelemetry Collector:
+    endpoint: "http://otel-collector.default.svc.cluster.local:4318"
+    protocol: "http/protobuf"
 cdi:
   staticPath: /etc/cdi
   dynamicPath: /var/run/cdi
@@ -98,5 +114,9 @@ nfd:
 
 xpumdEnabled: false
 
+# See more values in https://github.com/intel/xpumanager/blob/main/xpumd/charts/xpumd/values.yaml
 xpumd:
   gpuAccess: dra
+  otlpReceiver:
+    # Change to true to let xpumd forward DRA driver metrics to the OTLP receiver.
+    enabled: false

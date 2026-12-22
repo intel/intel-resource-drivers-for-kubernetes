@@ -90,25 +90,28 @@ Example contents of the ResourceSlice object:
 <details>
 
 ```yaml
-# kubectl get resourceslices/00000-gpu.intel.com-arrow-v4ltm -o yaml
+# kubectl get resourceslice 00000-gpu.intel.com-arrow-hvb9p -o yaml
 apiVersion: resource.k8s.io/v1
 kind: ResourceSlice
 metadata:
-  creationTimestamp: "2026-09-01T12:22:17Z"
+  creationTimestamp: "2026-12-17T13:00:19Z"
   generateName: 00000-gpu.intel.com-arrow-
-  generation: 3
-  name: 00000-gpu.intel.com-arrow-v4ltm
+  generation: 25
+  name: 00000-gpu.intel.com-arrow-hvb9p
   ownerReferences:
   - apiVersion: v1
     controller: true
     kind: Node
     name: arrow
-    uid: 6777b039-ec06-432e-9029-7c92d0aa98a9
-  resourceVersion: "674591"
-  uid: b01c7b40-1b22-4e95-b802-949777f9b3a8
+    uid: 0c92d490-485e-4a2b-9c03-971d9a5bf287
+  resourceVersion: "9838179"
+  uid: 0abf3f94-b025-4959-9c0a-1a6b6862b8de
 spec:
   devices:
-  - attributes:
+  - allowMultipleAllocations: true
+    attributes:
+      amc:
+        bool: false
       driver:
         string: i915
       family:
@@ -139,13 +142,30 @@ spec:
       memory:
         value: "0"
       millicores:
+        requestPolicy:
+          default: 1k
+          validRange:
+            min: "250"
         value: 1k
     name: 0000-00-02-0-0x7d67
-  - attributes:
+  - allowMultipleAllocations: true
+    attributes:
+      amc:
+        bool: false
       driver:
         string: xe
       family:
         string: Arc Pro B-Series
+      firmware_fantable:
+        string: 0.0.0.0
+      firmware_gfx:
+        string: BMG__21.1182
+      firmware_gfx_data:
+        string: 'Major : 203, OEM Manufacturing Data : 7, Major VCN : 0'
+      firmware_optionrom:
+        string: OPROM CODE VERSION:2304240000_OPROM DATA VERSION:2304140000
+      firmware_vrconfig:
+        string: 0.0.0.0
       health:
         string: Healthy
       model:
@@ -170,8 +190,16 @@ spec:
         string: gpu
     capacity:
       memory:
+        requestPolicy:
+          default: 24480Mi
+          validRange:
+            min: 6120Mi
         value: 24480Mi
       millicores:
+        requestPolicy:
+          default: 1k
+          validRange:
+            min: "250"
         value: 1k
     name: 0000-04-00-0-0xe211
   driver: gpu.intel.com
@@ -180,6 +208,7 @@ spec:
     generation: 1
     name: arrow
     resourceSliceCount: 1
+
 ```
 
 </details>
@@ -221,17 +250,20 @@ is processed by the scheduler sequentially until the currently processed request
 
 ### v0.11.0
 
-- `pciAddress` attribute of DRA device is deprecated and will eventually be removed (current target is v1.0), use `resource.kubernetes.io/pciBusID` instead.
+- added `resource.kubernetes.io/pciBusID` string attribute.
+- deprecated `pciAddress` attribute: it will eventually be removed (current target is v1.0), use `resource.kubernetes.io/pciBusID` instead.
 - added support for automated switching between DRM (i915, xe) and VFIO (vfio-pci, xe-vfio-pci) Linux kernel drivers (default: enabled) for [KubeVirt support](#kubevirt-support).
 
 ### v0.12.0
 
-- `subDeviceId`, `subVendorId` DRA device attributes added, reflecting `subsystem_device` and `subsystem_vendor` from Linux kernel sysfs.
+- added `subDeviceId` and `subVendorId` DRA device string attributes, reflecting `subsystem_device` and `subsystem_vendor` from Linux kernel sysfs respectively.
 
 ### v0.13.0
 
-- `resource.kubernetes.io/numaNode` DRA device attributes added.
-- `firmware_<name>` DRA device attributes added, one per firmware reported by xpumd.
+- added `resource.kubernetes.io/numaNode` DRA device int attribute.
+- added `firmware_<name>` DRA device string attributes, one per firmware reported by xpumd.
+- added `amc` DRA device bool attribute
+- added OTLP metrics exporting the information about what GPU is used by what `Pod` through what `ResourceClaim`
 
 ## Requesting resources
 
@@ -404,7 +436,7 @@ helm install ... --set kubeletPlugin.sharing.maxShares=4
 ```
 
 This makes the driver announce its GPUs as devices that allow multiple allocations, where the
-`millicores` capacity is what the claims consume: 1000 millicores is a whole GPU, and with 
+`millicores` capacity is what the claims consume: 1000 millicores is a whole GPU, and with
 `maxShares=4` the smallest share a claim can get is 250 millicores. It requires the
 `DRAConsumableCapacity` [feature gate](../CLUSTER_SETUP.md#useful-and-required-featuregates),
 which is enabled by default since K8s v1.36.
@@ -434,7 +466,7 @@ spec:
 GPU monitor deployment ResourceClaim must specify `allocationMode: All` and `adminAccess: true` in `requests` (see [Monitor pod example](../../deployments/gpu/examples/monitor-pod-inline.yaml).
 
 Unlike with normal GPU ResourceClaims:
-* Monitor deployment gets access to all GPU devices on a node
+* Monitor deployment gets access to all GPU devices on a node, their MEI and AMC interfaces.
 * `adminAccess` ResourceClaim allocations are not counted by scheduler as consumed resource, and can be allocated to workloads
 
 ## Health monitoring support
@@ -472,7 +504,8 @@ after a successful firmware reflashing.
 
 Starting [version v1.8.3](https://github.com/kubevirt/kubevirt/releases/v1.8.3), KubeVirt has
 experimental / alpha support for DRA-backed GPU allocation. This requires:
-- enabling `GPUsWithDRA` [FeatureGate in KubeVirt](https://kubevirt.io/user-guide/cluster_admin/activating_feature_gates/)
+
+- enabling `GPUsWithDRA` [FeatureGate in KubeVirt](https://kubevirt.io/user-guide/cluster_admin/activating_feature_gates/). Starting v1.9.0, this is enabled by default.
 - Kubernetes v1.36+, because of [the feature](https://github.com/kubernetes/enhancements/blob/master/keps/sig-node/5304-dra-attributes-downward-api/README.md) (enabled by default)
 - Intel(R) GPU DRA driver >= `v0.11.0`
 
@@ -497,8 +530,17 @@ When deploying the [helm chart](../../charts/intel-gpu-resource-driver/), use `-
 During the non-Helm deployment, use `deployments/gpu/overlays/manage-binding-disabled`
 [kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/#bases-and-overlays)
 overlay, or uncomment the selector manually in the [DeviceClasses](../../deployments/gpu/base/device-class.yaml) YAML file.
-## Known issues
 
+## OTLP telemetry exporter
+
+Starting v0.13.0 Intel GPU DRA driver includes OpenTelemetry metrics exporter (disabled by default).
+To enable it, use `--otlp-metrics` in the DaemonSet. [See more in a standalone doc](TELEMETRY.md)
+
+## Known issues
+- `adminAccess` resource requests were treated by the kube-scheduler as consuming capacity since v1.34, if the GPU sharing is enabled. Fixed in versions:
+  - [v1.37.4](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md#bug-or-regression)
+  - [v1.36.7](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.36.md#bug-or-regression)
+  - [v1.35.12](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.35.md#bug-or-regression)
 - In K8s v1.34.0 - v1.34.1 the kubelet might lose GRPC connection to a DRA driver after 30 minutes
   of inactivity. To prevent this situation, enable `ResourceHealthStatus` feature-gate in Kubelet
   and api-server.

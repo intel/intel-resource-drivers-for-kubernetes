@@ -24,12 +24,18 @@ spec:
         - --healthcheck-port={{ .Values.kubeletPlugin.healthcheckPort }}
         {{- if .Values.kubeletPlugin.healthMonitoring.enabled }}
         - -m
+        {{- if .Values.kubeletPlugin.healthMonitoring.optional }}
+        - -o
+        {{- end }}
         {{- if not .Values.kubeletPlugin.healthMonitoring.ignoreHealthWarning }}
         - --ignore-health-warning=false
         {{- end }}
+        {{- end }}
+        {{- if .Values.kubeletPlugin.otlpMetrics.enabled }}
+        - --otlp-metrics
+        {{- end }}
         {{- if not .Values.kubeletPlugin.manageBinding.enabled }}
         - --manage-binding=false
-        {{- end }}
         {{- end }}
         {{- if gt (int .Values.kubeletPlugin.sharing.maxShares) 1 }}
         - --max-gpu-shares={{ int .Values.kubeletPlugin.sharing.maxShares }}
@@ -69,6 +75,12 @@ spec:
               fieldPath: metadata.namespace
         - name: SYSFS_ROOT
           value: "/sysfs"
+        {{- if .Values.kubeletPlugin.otlpMetrics.enabled }}
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: {{ .Values.kubeletPlugin.otlpMetrics.endpoint }}
+        - name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: {{ .Values.kubeletPlugin.otlpMetrics.protocol }}
+        {{- end }}
         volumeMounts:
         - name: plugins-registry
           mountPath: /var/lib/kubelet/plugins_registry
