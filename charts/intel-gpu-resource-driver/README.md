@@ -17,8 +17,9 @@ helm install \
 ```
 
 > [!NOTE]
-> Starting v0.10.0, [XPUM Daemon](https://github.com/intel/xpumanager/tree/v2.x/xpumd) is used for health monitoring and devices' details discovery.
-> Starting v0.11.0 [XPUM Daemon] is enabled by default as a Helm chart dependency.
+> Starting v0.10.0, [XPUM Daemon](https://github.com/intel/xpumanager/tree/v2.x/xpumd) is used for GPU health monitoring and device details discovery.
+> Health monitoring is enabled in the chart by default, but the xpumd dependency is not deployed by default (`xpumdEnabled=false`).
+> Install xpumd separately, set `xpumdEnabled=true`, or disable health monitoring with `kubeletPlugin.healthMonitoring.enabled=false`.
 
 
 > [!NOTE]
@@ -53,15 +54,20 @@ You may also run `helm show values` on this chart's dependencies for additional 
 
 | Key | Type | Default | Comment |
 |-----|------|---------|---------|
-| image.repository | string | `intel` ||
-| image.name | string | `"intel-gpu-resource-driver"` ||
-| image.pullPolicy | string | `"IfNotPresent"` ||
-| image.tag | string | `"v0.12.0"` ||
-| kubeletPlugin.healthMonitoring.enabled | bool | true | Enable (default) GPU details discovery method. Also, [health monitoring](../../doc/gpu/USAGE.md#health-monitoring-support). Requires [xpumd](https://github.com/intel/xpumanager/tree/v2.x/xpumd) |
-| kubeletPlugin.privileged | bool | false | Enable alternative method for discovering GPU details when health monitoring is disabled |
-| kubeletPlugin.manageBinding.enabled | bool | true | Enable dynamic switching between DRM and VFIO-PCI kernel drivers |
-| kubeletPlugin.resources | object | `{}` | Compute resource requests/limits for kubelet-plugin container |
-| kubeletPlugin.extraArgs | string | `""` | Extra whitespace-separated command line arguments for the kubelet-plugin container, e.g. `"-v 5"` |
+| image.repository | string | `ghcr.io/intel` ||
+| image.name | string | `intel-gpu-resource-driver` ||
+| image.pullPolicy | string | `IfNotPresent` | Change to `Always` if using `devel` `image.tag` |
+| image.tag | string | `v0.13.0` ||
+| kubeletPlugin.healthMonitoring.enabled | bool | `true` | Enable GPU details discovery and health monitoring with [xpumd](https://github.com/intel/xpumanager/tree/v2.x/xpumd). Also see [health monitoring](../../doc/gpu/USAGE.md#health-monitoring-support). |
+| kubeletPlugin.privileged | bool | `false` | Enable an alternative method for discovering GPU details when health monitoring is disabled. |
+| kubeletPlugin.manageBinding.enabled | bool | `true` | Enable dynamic switching between DRM and VFIO-PCI kernel drivers. |
+| kubeletPlugin.resources | object | `{}` | Compute resource requests/limits for the kubelet-plugin container. |
+| kubeletPlugin.extraArgs | string | `""` | Extra whitespace-separated command line arguments for the kubelet-plugin container, for example `"-v 5"`. |
+| kubeletPlugin.sharing.maxShares | int | `1` | Maximum number of ResourceClaims that can share a GPU. Requires the `DRAConsumableCapacity` feature gate. |
+| kubeletPlugin.otlpMetrics.enabled | bool | `false` | Enable GPU preparations OTLP metric exporting. |
+| kubeletPlugin.otlpMetrics.endpoint | string | `http://otel-collector.default.svc.cluster.local:4318` | [OTEL_EXPORTER_OTLP_ENDPOINT](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/#otel_exporter_otlp_endpoint) env var, defines where the metrics are sent. |
+| kubeletPlugin.otlpMetrics.protocol | string | `http/protobuf` | [OTEL_EXPORTER_OTLP_PROTOCOL env var](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/#otel_exporter_otlp_protocol), defines the metrics transport. |
+| xpumdEnabled | bool | `false` | Deploy the xpumd dependency as part of this Helm release. Requires health monitoring to be enabled. If `false` while health monitoring is enabled, install xpumd separately. |
 
 ## Deploying to RedHat OpenShift Container Platform
 
@@ -90,7 +96,7 @@ helm install \
 > Chart contains SecurityContextConstraints, which requires cluster admin privileges. Ensure the chart is installed by the cluster admin.
 
 
-### Enabling health monitoring
+### Health monitoring
 
 The [Helm chart](../../charts/intel-gpu-resource-driver) controls health monitoring with two values:
 
@@ -99,7 +105,7 @@ The [Helm chart](../../charts/intel-gpu-resource-driver) controls health monitor
 | `kubeletPlugin.healthMonitoring.enabled` | `true` | run the GPU DRA driver with `-m` parameter, requires xpumd |
 | `xpumdEnabled` | `false` | deploy the [xpumd](https://github.com/intel/xpumanager/blob/v2.x/xpumd/charts/xpumd/README.md) chart as a dependency together with the GPU DRA driver |
 
-When health monitoring is enabled, xpumd must be present in the cluster, either deployed by this
+When health monitoring is enabled (default), xpumd must be present in the cluster, either deployed by this
 chart (`xpumdEnabled=true`) or installed separately. If it is enabled but xpumd is not reachable,
 the kubelet-plugin exits about 5 minutes after start.
 

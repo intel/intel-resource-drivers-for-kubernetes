@@ -22,6 +22,8 @@ var (
 	MEIRegexp        = regexp.MustCompile(`^mei[0-9]+$`)
 	VFIORegexp       = regexp.MustCompile(`^vfio[0-9]+$`)
 	IOMMUGroupRegexp = regexp.MustCompile(`^[0-9]+$`)
+	I2CDirRegexp     = regexp.MustCompile(`^i2c_designware\.[0-9]+$`)
+	I2CDeviceRegexp  = regexp.MustCompile(`^i2c-[0-9]+$`)
 )
 
 const (
@@ -37,15 +39,20 @@ const (
 	SysfsXeVFIODriverName      = "xe-vfio-pci"
 	SysfsDRMpath               = "class/drm/"
 	SysfsMEIpath               = "class/mei/"
+	SysfsI2Cpath               = "class/i2c-dev/"
+	SysfsIOMMUpath             = "class/iommu/"
 	SysfsSurvivabilityModeFile = "survivability_mode"
 	DevfsVFIOPath              = "vfio"
 	DevfsVFIODevicesPath       = "vfio/devices"
+	DevfsIOMMUPath             = "iommu"
 
 	CDIVendor   = "intel.com"
 	CDIGPUClass = "gpu"
 	CDIGPUKind  = CDIVendor + "/" + CDIGPUClass
 	CDIClass    = CDIGPUClass
 	CDIKind     = CDIGPUKind
+	CDII2CClass = "gpu-i2c"
+	CDII2CKind  = CDIVendor + "/" + CDII2CClass
 	CDIMEIClass = "gpu-mei"
 	CDIMEIKind  = CDIVendor + "/" + CDIMEIClass
 	DriverName  = CDIGPUClass + "." + CDIVendor
@@ -61,6 +68,9 @@ const (
 	VfDeviceType       = "vf"
 
 	DriverChangeDelay = 1000 * time.Millisecond
+
+	MaxMillicores     = 1000
+	MaxGPUSharesLimit = 16
 
 	HealthUnknown   = "Unknown"
 	HealthHealthy   = "Healthy"
@@ -120,6 +130,7 @@ type DeviceInfo struct {
 	ModelName     string            `json:"modelname"`     // SKU name, usually Series + Model, e.g. Flex 140
 	FamilyName    string            `json:"familyname"`    // SKU family name, usually Series, e.g. Flex or Max
 	MEIName       string            `json:"meiname"`       // MEI name discovered for this GPU, e.g. mei0 for /dev/mei0
+	I2CName       string            `json:"i2cname"`       // I2C name discovered for this GPU, e.g. i2c-0 for /dev/i2c-0
 	CardName      string            `json:"cardname"`      // card device name (e.g. card0 for /dev/dri/card0)
 	RenderDName   string            `json:"renderdname"`   // renderD device name (e.g. renderD128 for /dev/dri/renderD128)
 	MemoryMiB     uint64            `json:"memorymib"`     // in MiB
@@ -133,7 +144,9 @@ type DeviceInfo struct {
 	Driver        string            `json:"driver"`        // i915 | xe
 	CurrentDriver string            `json:"currentdriver"` // Current bound driver: xe, i915, vfio-pci, xe-vfio-pci, or empty if unbound
 	PCIRoot       string            `json:"pciroot"`       // PCI Root of the device
+	NUMANode      *int64            `json:"numanode"`      // NUMA node of the device, nil when it has no NUMA affinity
 	HealthStatus  map[string]string `json:"healthstatus"`  // Detailed per-category health status information
+	Firmware      map[string]string `json:"firmware"`      // Firmware versions per firmware name, e.g. gfx_data: 0.0.0.0
 	VFIODevice    string            `json:"vfiodevice"`    // VFIO device name, e.g. vfio0
 	IOMMUGroup    string            `json:"iommugroup"`    // IOMMU group of the device, e.g. 12
 	Survivability bool              `json:"survivability"` // survivability mode
@@ -149,6 +162,14 @@ func (g DeviceInfo) MEICDIName() string {
 	}
 
 	return fmt.Sprintf("%s=%s", CDIMEIKind, g.UID)
+}
+
+func (g DeviceInfo) I2CCDIName() string {
+	if g.I2CName == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("%s=%s", CDII2CKind, g.UID)
 }
 
 func (g *DeviceInfo) DeepCopy() *DeviceInfo {

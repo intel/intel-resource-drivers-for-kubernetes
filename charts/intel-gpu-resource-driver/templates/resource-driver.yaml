@@ -24,12 +24,21 @@ spec:
         - --healthcheck-port={{ .Values.kubeletPlugin.healthcheckPort }}
         {{- if .Values.kubeletPlugin.healthMonitoring.enabled }}
         - -m
+        {{- if .Values.kubeletPlugin.healthMonitoring.optional }}
+        - -o
+        {{- end }}
         {{- if not .Values.kubeletPlugin.healthMonitoring.ignoreHealthWarning }}
         - --ignore-health-warning=false
+        {{- end }}
+        {{- end }}
+        {{- if .Values.kubeletPlugin.otlpMetrics.enabled }}
+        - --otlp-metrics
         {{- end }}
         {{- if not .Values.kubeletPlugin.manageBinding.enabled }}
         - --manage-binding=false
         {{- end }}
+        {{- if gt (int .Values.kubeletPlugin.sharing.maxShares) 1 }}
+        - --max-gpu-shares={{ int .Values.kubeletPlugin.sharing.maxShares }}
         {{- end }}
         {{- range .Values.kubeletPlugin.extraArgs | default "" | splitList " " }}
         {{- if . }}
@@ -66,6 +75,12 @@ spec:
               fieldPath: metadata.namespace
         - name: SYSFS_ROOT
           value: "/sysfs"
+        {{- if .Values.kubeletPlugin.otlpMetrics.enabled }}
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: {{ .Values.kubeletPlugin.otlpMetrics.endpoint }}
+        - name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: {{ .Values.kubeletPlugin.otlpMetrics.protocol }}
+        {{- end }}
         volumeMounts:
         - name: plugins-registry
           mountPath: /var/lib/kubelet/plugins_registry
@@ -78,6 +93,11 @@ spec:
         # when using fake sysfs - mount at the same place as on host
         - name: sysfs
           mountPath: "/sysfs"
+        # TODO: uncomment when sysman by-path bug is resolved
+        # {{- if not .Values.kubeletPlugin.privileged }}
+        # - name: devfs
+        #   mountPath: "/dev"
+        # {{- end }}
         {{- if .Values.kubeletPlugin.healthMonitoring.enabled }}
         - name: xpumd-socket
           mountPath: "/run/xpumd"
@@ -110,6 +130,12 @@ spec:
       - name: sysfs
         hostPath:
           path: /sys
+      # TODO: uncomment when sysman by-path bug is resolved
+      # {{- if not .Values.kubeletPlugin.privileged }}
+      # - name: devfs
+      #   hostPath:
+      #     path: /dev
+      # {{- end }}
       {{- if .Values.kubeletPlugin.healthMonitoring.enabled }}
       - name: xpumd-socket
         hostPath:

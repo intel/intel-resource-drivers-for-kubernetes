@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -16,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	inf "gopkg.in/inf.v0"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,6 +34,10 @@ import (
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/vfio"
 )
 
+// firmwareAttributePrefix is prepended to the firmware name to get the name of
+// the Device.DeviceAttribute announcing the firmware version, e.g. firmware_gfx_data.
+const firmwareAttributePrefix = "firmware_"
+
 type nodeState struct {
 	sync.Mutex
 	CdiCache               *cdiapi.Cache
@@ -43,21 +47,23 @@ type nodeState struct {
 	NodeName               string
 	SysfsRoot              string
 	ManageBinding          bool
+	SkipVFIOLegacy         bool
+	MaxGPUShares           int
 }
 
-func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string, preparedClaimFilePath string, sysfsRoot string, nodeName string, manageBinding bool) (*nodeState, error) {
+func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoots []string, preparedClaimFilePath, sysfsRoot, nodeName string, manageBinding, skipVFIOLegacy bool, maxGPUShares int) (*nodeState, error) {
 	for ddev := range detectedDevices {
 		klog.V(3).Infof("new device: %+v", ddev)
 	}
 
 	klog.V(5).Info("Refreshing CDI registry")
-	if err := cdiapi.Configure(cdiapi.WithSpecDirs(cdiRoot)); err != nil {
+	if err := cdiapi.Configure(cdiapi.WithSpecDirs(cdiRoots...)); err != nil {
 		return nil, fmt.Errorf("unable to refresh the CDI registry: %v", err)
 	}
 
 	cdiCache := cdiapi.GetDefaultCache()
 
-	if err := cdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices); err != nil {
+	if err := cdihelpers.AddDetectedDevicesToCDIRegistry(cdiCache, detectedDevices, skipVFIOLegacy); err != nil {
 		return nil, fmt.Errorf("unable to add detected devices to CDI registry: %v", err)
 	}
 
@@ -75,6 +81,10 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string,
 		return nil, fmt.Errorf("failed to get prepared claims: %v", err)
 	}
 
+	if maxGPUShares < 1 || maxGPUShares > device.MaxGPUSharesLimit {
+		return nil, fmt.Errorf("invalid maximum number of GPU shares: %v, it has to be between 1 and %v", maxGPUShares, device.MaxGPUSharesLimit)
+	}
+
 	klog.V(5).Info("Creating NodeState")
 	state := nodeState{
 		CdiCache:               cdiCache,
@@ -84,6 +94,8 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string,
 		SysfsRoot:              sysfsRoot,
 		NodeName:               nodeName,
 		ManageBinding:          manageBinding,
+		SkipVFIOLegacy:         skipVFIOLegacy,
+		MaxGPUShares:           maxGPUShares,
 	}
 
 	allocatableDevices, ok := state.Allocatable.(map[string]*device.DeviceInfo)
@@ -97,6 +109,39 @@ func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot string,
 	return &state, nil
 }
 
+// addFirmwareAttributes adds one 'firmware_<name>' Device.DeviceAttribute per known
+// firmware of the device, with firmware version as the attribute value. Firmware
+// entries that cannot be represented as a valid device attribute, or that do not fit
+// into the per device attributes limit, are skipped.
+func addFirmwareAttributes(newDevice *resourcev1.Device, gpu *device.DeviceInfo) {
+	for _, firmwareName := range slices.Sorted(maps.Keys(gpu.Firmware)) {
+		version := gpu.Firmware[firmwareName]
+		attributeName := firmwareAttributePrefix + firmwareName
+
+		if errs := validation.IsCIdentifier(attributeName); len(errs) > 0 {
+			klog.Errorf("Cannot publish firmware %v of device %v: %q is not a valid attribute name: %v", firmwareName, gpu.UID, attributeName, errs)
+			continue
+		}
+
+		if len(attributeName) > resourcev1.DeviceMaxIDLength {
+			klog.Errorf("Cannot publish firmware %v of device %v: attribute name %q is longer than %v characters", firmwareName, gpu.UID, attributeName, resourcev1.DeviceMaxIDLength)
+			continue
+		}
+
+		if len(version) > resourcev1.DeviceAttributeMaxValueLength {
+			klog.Errorf("Cannot publish firmware %v of device %v: version %q is longer than %v characters", firmwareName, gpu.UID, version, resourcev1.DeviceAttributeMaxValueLength)
+			continue
+		}
+
+		if len(newDevice.Attributes)+len(newDevice.Capacity) >= resourcev1.ResourceSliceMaxAttributesAndCapacitiesPerDevice {
+			klog.Errorf("Cannot publish firmware %v of device %v: limit of %v attributes and capacities per device is reached", firmwareName, gpu.UID, resourcev1.ResourceSliceMaxAttributesAndCapacitiesPerDevice)
+			return
+		}
+
+		newDevice.Attributes[resourcev1.QualifiedName(attributeName)] = resourcev1.DeviceAttribute{StringValue: &version}
+	}
+}
+
 // GetResources returns resourceslice.DriverResources based on the current node state.
 func (s *nodeState) GetResources() resourceslice.DriverResources {
 	s.Lock()
@@ -108,6 +153,7 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 
 	for gpuUID, gpu := range allocatableDevices {
 		sriovSupported := gpu.MaxVFs > 0
+		amcSupported := gpu.I2CName != ""
 		newDevice := resourcev1.Device{
 			Name: gpuUID,
 			Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
@@ -122,6 +168,9 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 				},
 				"sriov": {
 					BoolValue: &sriovSupported,
+				},
+				"amc": {
+					BoolValue: &amcSupported,
 				},
 				"type": {
 					StringValue: &gpu.DeviceType,
@@ -149,10 +198,18 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 					StringValue: &gpu.PCIAddress,
 				},
 			},
-			Capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
-				"memory":     {Value: resource.MustParse(fmt.Sprintf("%vMi", gpu.MemoryMiB))},
-				"millicores": {Value: *resource.NewDecimalQuantity(*inf.NewDec(int64(1000), inf.Scale(0)), resource.DecimalSI)},
-			},
+			Capacity: s.deviceCapacity(gpu),
+		}
+
+		if s.MaxGPUShares > 1 && !gpu.IsVFIOBound() {
+			newDevice.AllowMultipleAllocations = ptr.To(true)
+		}
+
+		// Only add numaNode when the device has one.
+		if gpu.NUMANode != nil {
+			newDevice.Attributes[deviceattribute.StandardDeviceAttributeNUMANode] = resourcev1.DeviceAttribute{
+				IntValue: gpu.NUMANode,
+			}
 		}
 
 		// pciRoot Device.DeviceAttribute is deprecated: will be removed in 1.0.0 release, use resource.kubernetes.io/pcieRoot'.
@@ -165,6 +222,8 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 				}
 			}
 		}
+
+		addFirmwareAttributes(&newDevice, gpu)
 
 		// One DeviceTaint per unhealthy HealthStatus entry.
 		// driver-managed UnhealthyTypes get the "health-" prefix.
@@ -221,6 +280,43 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 		s.NodeName: {Slices: []resourceslice.Slice{{Devices: devices}}}}}
 }
 
+// deviceCapacity returns the capacity of a GPU or of a VF for the ResourceSlice. When GPU sharing
+// is enabled, the capacities also get a request policy that tells the scheduler how much of them a
+// single claim consumes.
+func (s *nodeState) deviceCapacity(gpu *device.DeviceInfo) map[resourcev1.QualifiedName]resourcev1.DeviceCapacity {
+
+	memory := resourcev1.DeviceCapacity{Value: *resource.NewQuantity(0, resource.BinarySI)}
+	cores := resourcev1.DeviceCapacity{Value: *resource.NewQuantity(0, resource.DecimalSI)}
+
+	if !gpu.IsVFIOBound() {
+		memory.Value = resource.MustParse(fmt.Sprintf("%vMi", gpu.MemoryMiB))
+		cores.Value = *resource.NewQuantity(int64(gpu.Millicores), resource.DecimalSI)
+
+		if s.MaxGPUShares > 1 {
+			memory.RequestPolicy = capacityRequestPolicy(memory.Value, s.MaxGPUShares)
+			cores.RequestPolicy = capacityRequestPolicy(cores.Value, s.MaxGPUShares)
+		}
+	}
+
+	return map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
+		"memory":     memory,
+		"millicores": cores,
+	}
+}
+
+func capacityRequestPolicy(total resource.Quantity, maxGPUShares int) *resourcev1.CapacityRequestPolicy {
+	if total.IsZero() {
+		return nil
+	}
+
+	return &resourcev1.CapacityRequestPolicy{
+		Default: ptr.To(total.DeepCopy()),
+		ValidRange: &resourcev1.CapacityRequestPolicyRange{
+			Min: resource.NewQuantity(max(total.Value()/int64(maxGPUShares), 1), total.Format),
+		},
+	}
+}
+
 // Prepare handles single ResourceClaim devices preparation, including changing
 // kernel driver if needed. Returns bool indicating if new ResourceSlice needs
 // to be published, and the PrepareResult that will be forwarded to the kubelet.
@@ -247,7 +343,7 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 
 		// Protection against force-deleted claims making cluster think the device is free.
 		adminAccess := ptr.Deref(allocatedDevice.AdminAccess, false)
-		deviceOccupied := s.isDeviceUsedExclusivelyAlready(allocatedDevice.Device, allocatedDevice.Pool, claim.UID)
+		deviceOccupied := s.isDeviceShareUsedAlready(allocatedDevice.Device, allocatedDevice.Pool, allocatedDevice.ShareID, claim.UID)
 		if deviceOccupied {
 			if !adminAccess {
 				prepareResult.Err = fmt.Errorf(
@@ -270,23 +366,10 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 			return
 		}
 
-		deviceClassName := s.getRequestDeviceClassNameFromClaim(allocatedDevice.Request, claim)
-		klog.V(5).Infof("Device class name for request %v: %v", allocatedDevice.Request, deviceClassName)
-		if deviceClassName == device.VFIODeviceClassName {
-			klog.V(5).Infof("Device %v is requested as VFIO device, preparing with VFIO driver", allocatableDevice.PCIAddress)
-			needToPublishSlice, err = s.prepareVFIODevice(allocatableDevice)
-			if err != nil {
-				prepareResult.Err = fmt.Errorf("failed to prepare VFIO device %v: %v", allocatableDevice.PCIAddress, err)
-				return
-			}
-		} else {
-			klog.V(5).Infof("Device %v is requested as regular GPU device, preparing with DRM driver", allocatableDevice.PCIAddress)
-			needToPublishSlice, err = s.prepareDRMDevice(allocatableDevice)
-			// Skip error for adminAccess claims, xpumd might make use of the device still.
-			if !adminAccess && err != nil {
-				prepareResult.Err = fmt.Errorf("failed to prepare DRM device %v: %v", allocatableDevice.PCIAddress, err)
-				return
-			}
+		needToPublishSlice, err = s.prepareDeviceForClaim(claim, allocatedDevice, allocatableDevice, adminAccess)
+		if err != nil {
+			prepareResult.Err = err
+			return
 		}
 
 		newDevice := PreparedDevice{
@@ -294,13 +377,10 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 				Requests:     []string{allocatedDevice.Request},
 				PoolName:     allocatedDevice.Pool,
 				DeviceName:   allocatedDevice.Device,
+				ShareID:      allocatedDevice.ShareID,
 				CDIDeviceIDs: deviceCDINames(allocatableDevice, adminAccess),
 				Metadata: &kubeletplugin.DeviceMetadata{
-					Attributes: map[string]resourcev1.DeviceAttribute{
-						string(deviceattribute.StandardDeviceAttributePCIBusID): {
-							StringValue: &allocatableDevice.PCIAddress,
-						},
-					},
+					Attributes: deviceMetadataAttributes(allocatableDevice),
 				},
 			},
 			AdminAccess: adminAccess,
@@ -308,7 +388,11 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 		preparedDevices = append(preparedDevices, newDevice)
 	}
 
-	s.Prepared[claim.UID] = ClaimPreparation{PreparedDevices: preparedDevices}
+	s.Prepared[claim.UID] = ClaimPreparation{
+		PreparedDevices: preparedDevices,
+		Namespace:       claim.Namespace,
+		Name:            claim.Name,
+	}
 
 	if err = WritePreparedClaimsToFile(s.PreparedClaimsFilePath, s.Prepared); err != nil {
 		klog.Errorf("Error writing prepared claims to file: %v", err)
@@ -321,6 +405,69 @@ func (s *nodeState) Prepare(ctx context.Context, claim *resourcev1.ResourceClaim
 	prepareResult = s.Prepared[claim.UID].PrepareResult()
 
 	return
+}
+
+func deviceMetadataAttributes(allocatableDevice *device.DeviceInfo) map[string]resourcev1.DeviceAttribute {
+	attributes := map[string]resourcev1.DeviceAttribute{
+		string(deviceattribute.StandardDeviceAttributePCIBusID): {
+			StringValue: &allocatableDevice.PCIAddress,
+		},
+	}
+
+	if allocatableDevice.PCIRoot != "" {
+		attributes[string(deviceattribute.StandardDeviceAttributePCIeRoot)] = resourcev1.DeviceAttribute{
+			StringValue: &allocatableDevice.PCIRoot,
+		}
+	}
+
+	if allocatableDevice.NUMANode != nil {
+		attributes[string(deviceattribute.StandardDeviceAttributeNUMANode)] = resourcev1.DeviceAttribute{
+			IntValue: allocatableDevice.NUMANode,
+		}
+	}
+
+	return attributes
+}
+
+// prepareDeviceForClaim binds the device to the kernel driver that the device class of the claim
+// request needs, and returns whether a new ResourceSlice has to be published.
+func (s *nodeState) prepareDeviceForClaim(claim *resourcev1.ResourceClaim,
+	allocatedDevice resourcev1.DeviceRequestAllocationResult, allocatableDevice *device.DeviceInfo,
+	adminAccess bool) (bool, error) {
+	deviceClassName := s.getRequestDeviceClassNameFromClaim(allocatedDevice.Request, claim)
+	klog.V(5).Infof("Device class name for request %v: %v", allocatedDevice.Request, deviceClassName)
+
+	// Preparing a device binds it to the kernel driver the requested device class needs, which
+	// pulls the device from under the workloads that are already using it through the other
+	// kind of driver. Without sharing this cannot happen: a device in use by another claim is
+	// rejected by the caller, unless the claim has adminAccess, and such claim does not get the
+	// device re-bound either.
+	vfioRequested := deviceClassName == device.VFIODeviceClassName
+	if s.MaxGPUShares > 1 && !adminAccess && vfioRequested != allocatableDevice.IsVFIOBound() &&
+		s.isDeviceShareUsedAlready(allocatedDevice.Device, allocatedDevice.Pool, nil, claim.UID) {
+		return false, fmt.Errorf(
+			"device %v (pool %v) is shared with another claim and cannot be re-bound to the kernel driver that device class %v needs",
+			allocatedDevice.Device, allocatedDevice.Pool, deviceClassName)
+	}
+
+	if vfioRequested {
+		klog.V(5).Infof("Device %v is requested as VFIO device, preparing with VFIO driver", allocatableDevice.PCIAddress)
+		needToPublishSlice, err := s.prepareVFIODevice(allocatableDevice)
+		if err != nil {
+			return needToPublishSlice, fmt.Errorf("failed to prepare VFIO device %v: %v", allocatableDevice.PCIAddress, err)
+		}
+
+		return needToPublishSlice, nil
+	}
+
+	klog.V(5).Infof("Device %v is requested as regular GPU device, preparing with DRM driver", allocatableDevice.PCIAddress)
+	needToPublishSlice, err := s.prepareDRMDevice(allocatableDevice)
+	// Skip error for adminAccess claims, xpumd might make use of the device still.
+	if !adminAccess && err != nil {
+		return needToPublishSlice, fmt.Errorf("failed to prepare DRM device %v: %v", allocatableDevice.PCIAddress, err)
+	}
+
+	return needToPublishSlice, nil
 }
 
 // deviceCDINames returns the names of the CDI devices that the kubelet should inject into the
@@ -342,11 +489,19 @@ func deviceCDINames(allocatableDevice *device.DeviceInfo, adminAccess bool) []st
 		cdiNames = append(cdiNames, allocatableDevice.CDIName())
 	}
 
-	// MEI device is needed for the firmware reflashing of a device in survivability mode, and it is
-	// added to admin access claims, e.g. for the firmware version query of a monitoring deployment.
-	if (adminAccess || allocatableDevice.Survivability) && allocatableDevice.MEIName != "" {
-		klog.V(5).Infof("Adding MEI CDI device for device %v with MEI name %v", allocatableDevice.UID, allocatableDevice.MEIName)
-		cdiNames = append(cdiNames, allocatableDevice.MEICDIName())
+	if adminAccess || allocatableDevice.Survivability {
+		// MEI device is needed for the firmware reflashing of a device in survivability mode, and it is
+		// added to admin access claims, e.g. for the firmware version query of a monitoring deployment.
+		if allocatableDevice.MEIName != "" {
+			klog.V(5).Infof("Adding MEI CDI device for device %v with MEI name %v", allocatableDevice.UID, allocatableDevice.MEIName)
+			cdiNames = append(cdiNames, allocatableDevice.MEICDIName())
+		}
+
+		// I2C device is needed for AMC access.
+		if allocatableDevice.I2CName != "" {
+			klog.V(5).Infof("Adding I2C CDI device for device %v with I2C name %v", allocatableDevice.UID, allocatableDevice.I2CName)
+			cdiNames = append(cdiNames, allocatableDevice.I2CCDIName())
+		}
 	}
 
 	return cdiNames
@@ -403,11 +558,9 @@ func (s *nodeState) ValidatePreparedClaim(claimUID types.UID) bool {
 	return true
 }
 
-// isDeviceUsedExclusivelyAlready returns true if the device is already in use in some other claim and
-// adminAccess flag is not set.
-// TODO: FIXME: shareID needs to be checked as well but it is not in kubeletplugin.PrepareResult,
-// and therefore it is not currently stored in cached preparedClaims file or in s.Prepared.
-func (s *nodeState) isDeviceUsedExclusivelyAlready(deviceName, poolName string, claimUID types.UID) bool {
+// isDeviceShareUsedAlready returns true if the given share is already in use
+// in some other claim without adminAccess flag.
+func (s *nodeState) isDeviceShareUsedAlready(deviceName, poolName string, shareID *types.UID, claimUID types.UID) bool {
 	for preparedClaimUID, claimPreparation := range s.Prepared {
 		// Ignore currently processed claim if it was prepared before.
 		if preparedClaimUID == claimUID {
@@ -418,8 +571,11 @@ func (s *nodeState) isDeviceUsedExclusivelyAlready(deviceName, poolName string, 
 			if preparedDevice.AdminAccess {
 				continue
 			}
-			if preparedDevice.KubeletpluginDevice.DeviceName == deviceName && preparedDevice.KubeletpluginDevice.PoolName == poolName {
-				// TODO: FIXME: check for shareID when consumableCapacity is supported.
+			if preparedDevice.KubeletpluginDevice.DeviceName != deviceName ||
+				preparedDevice.KubeletpluginDevice.PoolName != poolName {
+				continue
+			}
+			if shareID == nil || ptr.Deref(preparedDevice.KubeletpluginDevice.ShareID, "") == ptr.Deref(shareID, "") {
 				return true
 			}
 		}
@@ -447,10 +603,19 @@ func (s *nodeState) RefreshDeviceOnDriverEvent(pciAddress, expectedDriver string
 	case cachedDeviceInfoErr != nil && discoveredDeviceInfoErr != nil:
 		klog.Errorf("Device with PCI address %s is not discoverable and was not in allocatable devices: %v. Is sysfs mounted correctly at %v?", pciAddress, discoveredDeviceInfoErr, s.SysfsRoot)
 	case cachedDeviceInfoErr == nil && discoveredDeviceInfoErr != nil:
-		// TODO: check if it was a VF and remove from slice.
-		klog.Warningf("Previously discoverable device with PCI address %s is no longer discoverable, tainting it.", pciAddress)
-		cachedDeviceInfo.HealthStatus[device.HealthStatusDeviceAbsent] = device.HealthUnhealthy
 		needToPublish = true
+		if s.isDeviceInPreparedClaims(pciAddress, "") {
+			// Keep the device in the ResourceSlice so that the workload using it can see why it fails.
+			klog.Warningf("Previously discoverable device with PCI address %s is no longer discoverable and is in use, tainting it.", pciAddress)
+			cachedDeviceInfo.HealthStatus[device.HealthStatusDeviceAbsent] = device.HealthUnhealthy
+			break
+		}
+
+		klog.Infof("Previously discoverable device with PCI address %s is no longer discoverable and is not in use, removing it.", pciAddress)
+		s.removeAllocatableByPCIAddress(pciAddress)
+		if err := cdihelpers.RemoveDevices(s.CdiCache, []string{cachedDeviceInfo.UID}); err != nil {
+			return needToPublish, fmt.Errorf("failed to remove device %v from CDI registry: %v", cachedDeviceInfo.UID, err)
+		}
 	case cachedDeviceInfoErr != nil && discoveredDeviceInfoErr == nil:
 		klog.Infof("Previously undiscoverable device with PCI address %s found. Adding to allocatable devices. Device info: %+v", pciAddress, discoveredDeviceInfo)
 		// Add to allocatable, CDI, indicate need to publish ResourceSlice.
@@ -463,7 +628,7 @@ func (s *nodeState) RefreshDeviceOnDriverEvent(pciAddress, expectedDriver string
 	}
 
 	if needToUpdateCDI {
-		if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{discoveredDeviceInfo}); err != nil {
+		if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{discoveredDeviceInfo}, s.SkipVFIOLegacy); err != nil {
 			return needToPublish, fmt.Errorf("failed to add detected devices to CDI registry: %v", err)
 		}
 	}
@@ -509,10 +674,11 @@ func (s *nodeState) refreshCachedDevice(cachedDeviceInfo, discoveredDeviceInfo *
 		cachedDeviceInfo.RenderDName = discoveredDeviceInfo.RenderDName
 		cachedDeviceInfo.MemoryMiB = discoveredDeviceInfo.MemoryMiB
 		cachedDeviceInfo.MEIName = discoveredDeviceInfo.MEIName
+		cachedDeviceInfo.I2CName = discoveredDeviceInfo.I2CName
 		cachedDeviceInfo.VFIODevice = discoveredDeviceInfo.VFIODevice
 		cachedDeviceInfo.IOMMUGroup = discoveredDeviceInfo.IOMMUGroup
 		cachedDeviceInfo.VFIndex = discoveredDeviceInfo.VFIndex
-		if s.isDeviceUsedExclusivelyAlready(cachedDeviceInfo.UID, s.NodeName, "") {
+		if s.isDeviceShareUsedAlready(cachedDeviceInfo.UID, s.NodeName, nil, "") {
 			// This taint is removed when the device is unprepared.
 			cachedDeviceInfo.HealthStatus[device.HealthStatusUnexpectedDriver] = device.HealthUnhealthy
 		}
@@ -540,6 +706,7 @@ func syncSurvivabilityMode(cachedDeviceInfo, discoveredDeviceInfo *device.Device
 	cachedDeviceInfo.CardName = discoveredDeviceInfo.CardName
 	cachedDeviceInfo.RenderDName = discoveredDeviceInfo.RenderDName
 	cachedDeviceInfo.MEIName = discoveredDeviceInfo.MEIName
+	cachedDeviceInfo.I2CName = discoveredDeviceInfo.I2CName
 
 	if discoveredDeviceInfo.Survivability {
 		cachedDeviceInfo.MemoryMiB = 0
@@ -572,6 +739,85 @@ func (s *nodeState) Unprepare(ctx context.Context, claimUID types.UID) (needToPu
 	}
 
 	return
+}
+
+// HasPreparedClaim returns true when the claim with the namespace and name is
+// prepared.
+func (s *nodeState) HasPreparedClaim(namespace, name string) bool {
+	s.Lock()
+	defer s.Unlock()
+
+	for _, claimPreparation := range s.Prepared {
+		if claimPreparation.Namespace == namespace && claimPreparation.Name == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s *nodeState) preparedDevicePCIAddress(preparedDevice PreparedDevice) (string, bool) {
+	kubeletpluginDevice := preparedDevice.KubeletpluginDevice
+	if kubeletpluginDevice.Metadata != nil {
+		pciBusID := kubeletpluginDevice.Metadata.Attributes[string(deviceattribute.StandardDeviceAttributePCIBusID)]
+		if pciBusID.StringValue != nil {
+			return *pciBusID.StringValue, true
+		}
+	}
+
+	// Checkpoints of older driver versions do not have device metadata.
+	allocatableDevices, _ := s.Allocatable.(map[string]*device.DeviceInfo)
+	if allocatableDevice, found := allocatableDevices[kubeletpluginDevice.DeviceName]; found {
+		return allocatableDevice.PCIAddress, true
+	}
+
+	return "", false
+}
+
+// DevicePods returns the Pods using each of the allocatable devices, and the
+// claims they use them through, keyed by device PCI address. Pods of a claim are
+// looked up with claimPods. Unused devices have no Pods. A prepared claim with
+// no Pods known is reported as one Pod with empty identity.
+func (s *nodeState) DevicePods(claimPods func(namespace, name string) []claimPod) map[string][]devicePod {
+	s.Lock()
+	defer s.Unlock()
+
+	devicePods := map[string][]devicePod{}
+	allocatableDevices, _ := s.Allocatable.(map[string]*device.DeviceInfo)
+	for _, allocatableDevice := range allocatableDevices {
+		devicePods[allocatableDevice.PCIAddress] = []devicePod{}
+	}
+
+	for claimUID, claimPreparation := range s.Prepared {
+		var pods []claimPod
+		// Claims prepared by older driver versions have no namespace and name.
+		if claimPreparation.Name != "" {
+			pods = claimPods(claimPreparation.Namespace, claimPreparation.Name)
+		}
+		if len(pods) == 0 {
+			pods = []claimPod{{}}
+		}
+		for _, preparedDevice := range claimPreparation.PreparedDevices {
+			pciAddress, found := s.preparedDevicePCIAddress(preparedDevice)
+			if !found {
+				continue
+			}
+			for _, pod := range pods {
+				newPod := devicePod{
+					claimPod:    pod,
+					ClaimName:   claimPreparation.Name,
+					ClaimUID:    claimUID,
+					AdminAccess: preparedDevice.AdminAccess,
+				}
+				// The same claim can have several shares of the device.
+				if !slices.Contains(devicePods[pciAddress], newPod) {
+					devicePods[pciAddress] = append(devicePods[pciAddress], newPod)
+				}
+			}
+		}
+	}
+
+	return devicePods
 }
 
 // prepareVFIODevice is called when a GPU needs to be prepared to be used in a VM.
@@ -609,12 +855,14 @@ func (s *nodeState) prepareVFIODevice(allocatableDevice *device.DeviceInfo) (boo
 	delete(allocatableDevice.HealthStatus, device.DriverChangeFailed)
 	needToPublishSlice = true
 
+	// Discover iommufd-based VFIO device.
 	vfioDevice, err := discovery.GetVFIODevice(allocatableDevice.PCIAddress)
 	if err != nil {
 		return needToPublishSlice, fmt.Errorf("failed to get VFIO device for PCI address %v: %v", allocatableDevice.PCIAddress, err)
 	}
 	allocatableDevice.VFIODevice = vfioDevice
 
+	// Discover the IOMMU group for the VFIO device.
 	iommuGroup, err := discovery.GetIOMMUGroup(allocatableDevice.PCIAddress)
 	if err != nil {
 		return needToPublishSlice, fmt.Errorf("failed to get IOMMU group for device %v: %v", allocatableDevice.PCIAddress, err)
@@ -622,7 +870,7 @@ func (s *nodeState) prepareVFIODevice(allocatableDevice *device.DeviceInfo) (boo
 	allocatableDevice.IOMMUGroup = iommuGroup
 
 	// Save new CDI device
-	if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}); err != nil {
+	if err := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}, s.SkipVFIOLegacy); err != nil {
 		return needToPublishSlice, fmt.Errorf("failed to add device %v to CDI registry: %v", allocatableDevice.PCIAddress, err)
 	}
 
@@ -692,9 +940,10 @@ func (s *nodeState) prepareDRMDevice(allocatableDevice *device.DeviceInfo) (need
 	allocatableDevice.CardName = discoveredDeviceInfo.CardName
 	allocatableDevice.RenderDName = discoveredDeviceInfo.RenderDName
 	allocatableDevice.MEIName = discoveredDeviceInfo.MEIName
+	allocatableDevice.I2CName = discoveredDeviceInfo.I2CName
 
 	// Save new CDI device
-	if unwrappedErr := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}); unwrappedErr != nil {
+	if unwrappedErr := cdihelpers.UpdateGPUDevices(s.CdiCache, []*device.DeviceInfo{allocatableDevice}, s.SkipVFIOLegacy); unwrappedErr != nil {
 		err = fmt.Errorf("failed to add device %v to CDI registry: %v", allocatableDevice.PCIAddress, unwrappedErr)
 		return
 	}
@@ -713,6 +962,37 @@ func (s *nodeState) getAllocatableByPCIAddress(pciAddress string) (*device.Devic
 	}
 
 	return nil, fmt.Errorf("no device found with PCI address %s", pciAddress)
+}
+
+// removeAllocatableByPCIAddress removes the device with given PCI address from allocatable devices.
+// The caller is expected to hold the nodeState lock.
+func (s *nodeState) removeAllocatableByPCIAddress(pciAddress string) {
+	// nolint:forcetypeassert
+	allocatable := s.Allocatable.(map[string]*device.DeviceInfo)
+
+	for deviceName, deviceInfo := range allocatable {
+		if deviceInfo.PCIAddress == pciAddress {
+			delete(allocatable, deviceName)
+		}
+	}
+}
+
+// isDeviceInPreparedClaims returns true if the device with given PCI address is used by any
+// prepared claim other than ignoredClaimUID, including claims with adminAccess.
+// The caller is expected to hold the nodeState lock.
+func (s *nodeState) isDeviceInPreparedClaims(pciAddress string, ignoredClaimUID types.UID) bool {
+	for claimUID, claimPreparation := range s.Prepared {
+		if claimUID == ignoredClaimUID {
+			continue
+		}
+		for _, preparedDevice := range claimPreparation.PreparedDevices {
+			if preparedPCIAddress, found := s.preparedDevicePCIAddress(preparedDevice); found && preparedPCIAddress == pciAddress {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func (s *nodeState) changeKernelDriver(pciAddress, driverName string) error {
@@ -812,6 +1092,17 @@ func (s *nodeState) unprepareDevices(claimUID types.UID) bool {
 		if allocatableDevice.HealthStatus[device.HealthStatusUnexpectedDriver] == device.HealthUnhealthy {
 			klog.Infof("Cleaning up %v taint from device %v", device.HealthStatusUnexpectedDriver, allocatableDevice.PCIAddress)
 			allocatableDevice.HealthStatus[device.HealthStatusUnexpectedDriver] = device.HealthHealthy
+			needToPublishSlice = true
+		}
+
+		// The device disappeared while in use and was kept in the ResourceSlice tainted, remove it once it is no longer used.
+		if allocatableDevice.HealthStatus[device.HealthStatusDeviceAbsent] == device.HealthUnhealthy &&
+			!s.isDeviceInPreparedClaims(allocatableDevice.PCIAddress, claimUID) {
+			klog.Infof("Removing absent device %v that is no longer in use", allocatableDevice.PCIAddress)
+			s.removeAllocatableByPCIAddress(allocatableDevice.PCIAddress)
+			if err := cdihelpers.RemoveDevices(s.CdiCache, []string{allocatableDevice.UID}); err != nil {
+				klog.Errorf("failed to remove absent device %v from CDI registry: %v", allocatableDevice.UID, err)
+			}
 			needToPublishSlice = true
 		}
 	}

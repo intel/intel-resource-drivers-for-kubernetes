@@ -37,7 +37,7 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 	config := &helpers.Config{
 		CommonFlags: &helpers.Flags{
 			NodeName:                  testNodeName,
-			CdiRoot:                   testDirs.CdiRoot,
+			CDIRoots:                  []string{testDirs.CdiRoot},
 			KubeletPluginDir:          testDirs.KubeletPluginDir,
 			KubeletPluginsRegistryDir: testDirs.KubeletPluginRegistryDir,
 		},

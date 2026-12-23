@@ -23,6 +23,9 @@ const (
 	IgnoreHealthWarningFlagDefault = true
 	HealthcheckPortDefault         = 51516
 	DefaultManageBinding           = true
+	DefaultSkipVFIOLegacy          = false
+	DefaultMaxGPUShares            = 1
+	DefaultOTLPMetrics             = false
 )
 
 type GPUFlags struct {
@@ -32,6 +35,9 @@ type GPUFlags struct {
 	HealthcheckPort     int
 	XPUMDSocketFilePath string
 	ManageBinding       bool
+	SkipVFIOLegacy      bool
+	MaxGPUShares        int
+	OTLPMetrics         bool
 }
 
 func main() {
@@ -85,6 +91,27 @@ func main() {
 			Value:       DefaultManageBinding,
 			Destination: &gpuFlags.ManageBinding,
 			EnvVars:     []string{"MANAGE_BINDING"},
+		},
+		&cli.BoolFlag{
+			Name:        "skip-vfio-legacy",
+			Usage:       "Do not add legacy VFIO (IOMMU group) device nodes to CDI specs of VFIO-bound GPUs.",
+			Value:       DefaultSkipVFIOLegacy,
+			Destination: &gpuFlags.SkipVFIOLegacy,
+			EnvVars:     []string{"SKIP_VFIO_LEGACY"},
+		},
+		&cli.IntFlag{
+			Name:        "max-gpu-shares",
+			Usage:       "Maximum number of ResourceClaims that can share a GPU. Requires the DRAConsumableCapacity feature gate.",
+			Value:       DefaultMaxGPUShares,
+			Destination: &gpuFlags.MaxGPUShares,
+			EnvVars:     []string{"MAX_GPU_SHARES"},
+		},
+		&cli.BoolFlag{
+			Name:        "otlp-metrics",
+			Usage:       "Send claim preparation metrics to OpenTelemetry Collector over OTLP. Exporter, protocol (http/protobuf by default, or grpc), collector endpoint and other settings are configured with the standard OTEL_* environment variables, e.g. OTEL_EXPORTER_OTLP_PROTOCOL and OTEL_EXPORTER_OTLP_ENDPOINT.",
+			Value:       DefaultOTLPMetrics,
+			Destination: &gpuFlags.OTLPMetrics,
+			EnvVars:     []string{"OTLP_METRICS"},
 		},
 	}
 

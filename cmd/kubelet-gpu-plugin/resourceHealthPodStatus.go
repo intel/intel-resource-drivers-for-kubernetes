@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"k8s.io/klog/v2"
-	drahealthv1alpha1 "k8s.io/kubelet/pkg/apis/dra-health/v1alpha1"
+	drahealth "k8s.io/kubelet/pkg/apis/dra-health/v1"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 )
@@ -21,13 +21,13 @@ import (
 // It streams health status updates for all devices managed by this driver.
 // The implementation logic is in healthcare.go.
 func (d *driver) NodeWatchResources(
-	req *drahealthv1alpha1.NodeWatchResourcesRequest,
-	stream drahealthv1alpha1.DRAResourceHealth_NodeWatchResourcesServer,
+	req *drahealth.NodeWatchResourcesRequest,
+	stream drahealth.DRAResourceHealth_NodeWatchResourcesServer,
 ) error {
 	ctx := stream.Context()
 	klog.Info("NodeWatchResources stream started")
 
-	streamCh := make(chan *drahealthv1alpha1.NodeWatchResourcesResponse, 10)
+	streamCh := make(chan *drahealth.NodeWatchResourcesResponse, 10)
 
 	// Register the stream (implemented in healthcare.go).
 	streamID := d.registerHealthStream(streamCh)
@@ -65,7 +65,7 @@ func (d *driver) NodeWatchResources(
 
 // registerHealthStream registers a new health stream to push health info into.
 // This is used for reporting allocated device's health to Kubelet for Pod status.
-func (d *driver) registerHealthStream(ch chan *drahealthv1alpha1.NodeWatchResourcesResponse) int {
+func (d *driver) registerHealthStream(ch chan *drahealth.NodeWatchResourcesResponse) int {
 	d.healthStreamsMutex.Lock()
 	defer d.healthStreamsMutex.Unlock()
 
@@ -90,11 +90,11 @@ func (d *driver) unregisterHealthStream(streamID int) {
 
 // buildHealthResponse builds a NodeWatchResourcesResponse with current health status.
 // This function uses the state lock.
-func (d *driver) buildHealthResponse() *drahealthv1alpha1.NodeWatchResourcesResponse {
+func (d *driver) buildHealthResponse() *drahealth.NodeWatchResourcesResponse {
 	d.state.Lock()
 	defer d.state.Unlock()
 
-	devices := make([]*drahealthv1alpha1.DeviceHealth, 0)
+	devices := make([]*drahealth.DeviceHealth, 0)
 
 	//nolint:forcetypeassert // We want the code to panic if our assumption turns out to be wrong.
 	allocatable := d.state.Allocatable.(map[string]*device.DeviceInfo)
@@ -105,11 +105,11 @@ func (d *driver) buildHealthResponse() *drahealthv1alpha1.NodeWatchResourcesResp
 	}
 
 	klog.V(5).Infof("Built health response with %d devices", len(devices))
-	return &drahealthv1alpha1.NodeWatchResourcesResponse{Devices: devices}
+	return &drahealth.NodeWatchResourcesResponse{Devices: devices}
 }
 
 // broadcastHealthUpdateWithResponse sends a health update to all registered streams.
-func (d *driver) broadcastHealthUpdateWithResponse(response *drahealthv1alpha1.NodeWatchResourcesResponse) {
+func (d *driver) broadcastHealthUpdateWithResponse(response *drahealth.NodeWatchResourcesResponse) {
 	d.healthStreamsMutex.RLock()
 	defer d.healthStreamsMutex.RUnlock()
 
@@ -125,22 +125,22 @@ func (d *driver) broadcastHealthUpdateWithResponse(response *drahealthv1alpha1.N
 }
 
 // deviceInfoToDeviceHealth converts a DeviceInfo to a DeviceHealth message.
-func (d *driver) deviceInfoToDeviceHealth(dev *device.DeviceInfo) *drahealthv1alpha1.DeviceHealth {
-	var healthStatus drahealthv1alpha1.HealthStatus
+func (d *driver) deviceInfoToDeviceHealth(dev *device.DeviceInfo) *drahealth.DeviceHealth {
+	var healthStatus drahealth.HealthStatus
 
 	// Map internal Health string to gRPC HealthStatus enum.
 	switch dev.Health() {
 	case device.HealthHealthy:
-		healthStatus = drahealthv1alpha1.HealthStatus_HEALTHY
+		healthStatus = drahealth.HealthStatus_HEALTHY
 	case device.HealthUnhealthy:
-		healthStatus = drahealthv1alpha1.HealthStatus_UNHEALTHY
+		healthStatus = drahealth.HealthStatus_UNHEALTHY
 	default:
 		// HealthUnknown or any unexpected value.
-		healthStatus = drahealthv1alpha1.HealthStatus_UNKNOWN
+		healthStatus = drahealth.HealthStatus_UNKNOWN
 	}
 
-	deviceHealth := &drahealthv1alpha1.DeviceHealth{
-		Device: &drahealthv1alpha1.DeviceIdentifier{
+	deviceHealth := &drahealth.DeviceHealth{
+		Device: &drahealth.DeviceIdentifier{
 			PoolName:   d.state.NodeName,
 			DeviceName: dev.UID,
 		},
@@ -155,7 +155,7 @@ func (d *driver) deviceInfoToDeviceHealth(dev *device.DeviceInfo) *drahealthv1al
 }
 
 // sendCurrentHealthStatus sends the current health status of all devices to a stream.
-func (d *driver) sendCurrentHealthStatus(ctx context.Context, stream drahealthv1alpha1.DRAResourceHealth_NodeWatchResourcesServer) error {
+func (d *driver) sendCurrentHealthStatus(ctx context.Context, stream drahealth.DRAResourceHealth_NodeWatchResourcesServer) error {
 	response := d.buildHealthResponse()
 	if err := stream.Send(response); err != nil {
 		return fmt.Errorf("failed to send health status: %w", err)

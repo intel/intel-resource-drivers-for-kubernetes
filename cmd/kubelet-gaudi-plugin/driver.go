@@ -81,7 +81,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 	}
 
 	klog.V(3).Info("Creating new NodeState")
-	state, err := newNodeState(detectedDevices, config.CommonFlags.CdiRoot, preparedClaimsFilePath, config.CommonFlags.NodeName, gaudiFlags.GaudiHookPath)
+	state, err := newNodeState(detectedDevices, preparedClaimsFilePath, config.CommonFlags.NodeName, gaudiFlags.GaudiHookPath, config.CommonFlags.CDIRoots)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new NodeState: %v", err)
 	}
@@ -239,4 +239,9 @@ func (d *driver) Shutdown(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// Stub for K8s v1.37 where this became mandatory.
+func (d *driver) WatchHealthStatus(ctx context.Context, healthStatusCh chan<- kubeletplugin.DeviceHealthReport) error {
+	return kubeletplugin.ErrHealthNotSupported
 }

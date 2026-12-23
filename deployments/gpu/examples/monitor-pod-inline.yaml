@@ -24,7 +24,7 @@ spec:
   containers:
   - name: monitor
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/dri/ && sleep 60"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/dri/ && sleep 1h & wait"]
     resources:
       claims:
       - name: resource

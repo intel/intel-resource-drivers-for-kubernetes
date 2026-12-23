@@ -21,15 +21,28 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/containers/nri-plugins/pkg/udev"
 
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/fakesysfs"
+	cdihelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/cdihelpers"
 	"github.com/intel/intel-resource-drivers-for-kubernetes/pkg/gpu/device"
 	helpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/helpers"
 	testhelpers "github.com/intel/intel-resource-drivers-for-kubernetes/pkg/plugintesthelpers"
 )
+
+const fakePCIeRoot = "pci0000:00"
+
+func deviceMetadata(pciAddress string) *kubeletplugin.DeviceMetadata {
+	return &kubeletplugin.DeviceMetadata{
+		Attributes: map[string]resourceapi.DeviceAttribute{
+			"resource.kubernetes.io/pciBusID": {StringValue: &pciAddress},
+			"resource.kubernetes.io/pcieRoot": {StringValue: &[]string{fakePCIeRoot}[0]},
+		},
+	}
+}
 
 func TestGPUFakeSysfs(t *testing.T) {
 	testDirs, err := testhelpers.NewTestDirs(device.DriverName)
@@ -43,33 +56,47 @@ func TestGPUFakeSysfs(t *testing.T) {
 		testDirs.SysfsRoot,
 		testDirs.DevfsRoot,
 		device.DevicesInfo{
-			"0000-00-02-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card0", MEIName: "mei0", RenderDName: "renderD128", UID: "0000-00-02-0-0x56c0", MaxVFs: 16, Driver: "i915", CurrentDriver: "i915"},
-			"0000-00-03-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card1", MEIName: "mei1", RenderDName: "renderD129", UID: "0000-00-03-0-0x56c0", MaxVFs: 16, Driver: "xe", CurrentDriver: "xe"},
+			"0000-00-02-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card0", MEIName: "mei0", RenderDName: "renderD128", UID: "0000-00-02-0-0x56c0", MaxVFs: 4, Driver: "i915", CurrentDriver: "i915"},
+			"0000-00-03-0-0x56c0": {Model: "0x56c0", MemoryMiB: 8192, DeviceType: "gpu", CardName: "card1", MEIName: "mei1", RenderDName: "renderD129", UID: "0000-00-03-0-0x56c0", MaxVFs: 4, Driver: "xe", CurrentDriver: "xe", I2CName: "i2c-0"},
 		},
 		false,
 	); err != nil {
 		t.Errorf("setup error: could not create fake sysfs: %v", err)
 		return
 	}
-
-	if err := os.RemoveAll(testDirs.TestRoot); err != nil {
-		t.Errorf("could not cleanup fake sysfs %v", testDirs.TestRoot)
-	}
 }
 
-func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
+// newTestDriverConfig returns driver config using the test dirs, with the node object that
+// kubelet-plugin accesses already created in the fake client.
+func newTestDriverConfig(testDirs testhelpers.TestDirsType, gpuFlags *GPUFlags) (*helpers.Config, error) {
 	nodeName := "node1"
 	config := &helpers.Config{
 		CommonFlags: &helpers.Flags{
 			NodeName:                  nodeName,
-			CdiRoot:                   testDirs.CdiRoot,
+			CDIRoots:                  []string{testDirs.CdiRoot},
 			KubeletPluginDir:          testDirs.KubeletPluginDir,
 			KubeletPluginsRegistryDir: testDirs.KubeletPluginRegistryDir,
 		},
-		Coreclient: kubefake.NewClientset(),
-		DriverFlags: &GPUFlags{
-			ManageBinding: true,
-		}, // ensure correct type to avoid nil type assertion failure
+		Coreclient:  kubefake.NewClientset(),
+		DriverFlags: gpuFlags,
+	}
+
+	// kubelet-plugin will access node object, it needs to exist.
+	newNode := &core.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+	if _, err := config.Coreclient.CoreV1().Nodes().Create(context.TODO(), newNode, metav1.CreateOptions{}); err != nil {
+		return nil, fmt.Errorf("failed creating fake node object: %v", err)
+	}
+
+	return config, nil
+}
+
+func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
+	config, err := newTestDriverConfig(testDirs, &GPUFlags{
+		ManageBinding: true,
+		MaxGPUShares:  DefaultMaxGPUShares,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	if err := os.MkdirAll(config.CommonFlags.KubeletPluginDir, 0755); err != nil {
@@ -81,12 +108,6 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 
 	os.Setenv("SYSFS_ROOT", testDirs.SysfsRoot)
 
-	// kubelet-plugin will access node object, it needs to exist.
-	newNode := &core.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
-	if _, err := config.Coreclient.CoreV1().Nodes().Create(context.TODO(), newNode, metav1.CreateOptions{}); err != nil {
-		return nil, fmt.Errorf("failed creating fake node object: %v", err)
-	}
-
 	helperdriver, err := newDriver(context.TODO(), config)
 	if err != nil {
 		return nil, fmt.Errorf("failed creating driver object: %v", err)
@@ -97,6 +118,26 @@ func getFakeDriver(testDirs testhelpers.TestDirsType) (*driver, error) {
 		return nil, fmt.Errorf("type assertion failed: expected driver, got %T", driver)
 	}
 	return driver, err
+}
+
+func TestNewDriverWrongFlags(t *testing.T) {
+	type nonGPUFlagsT struct {
+		SomeFlag bool
+	}
+
+	nonGPUFlags := &nonGPUFlagsT{}
+	config := &helpers.Config{
+		CommonFlags: &helpers.Flags{},
+		Coreclient:  kubefake.NewClientset(),
+		DriverFlags: nonGPUFlags,
+	}
+
+	expectedErr := "get GPU flags: could not parse driver flags as GPUFlags (got type: *main.nonGPUFlagsT)"
+	drv, err := newDriver(context.TODO(), config)
+	errorCheck(t, t.Name(), expectedErr, err)
+	if drv != nil {
+		t.Errorf("expected no driver on failure, got: %+v", drv)
+	}
 }
 
 func TestPrepareResourceClaims(t *testing.T) {
@@ -131,7 +172,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-02-0-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:02.0"),
 						},
 					},
 				},
@@ -139,6 +180,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid1": {
+					Namespace: "namespace1",
+					Name:      "claim1",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -146,7 +189,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-02-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:02.0"),
 							},
 						},
 					},
@@ -166,7 +209,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-03-1-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:03.1"),
 						},
 					},
 				},
@@ -174,6 +217,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid2": {
+					Namespace: "namespace2",
+					Name:      "claim2",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -181,7 +226,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 						},
 					},
@@ -207,7 +252,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-02-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:02.0"),
 							},
 						},
 					},
@@ -222,7 +267,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-02-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:02.0"),
 							},
 						},
 					},
@@ -233,7 +278,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 			name: "monitoring claim",
 			request: []*resourceapi.ResourceClaim{
 				testhelpers.NewMonitoringClaim(
-					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000"}),
+					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000", "0000-00-05-0-0xe211"}),
 			},
 			expectedResponse: map[types.UID]kubeletplugin.PrepareResult{
 				"uid3": {
@@ -243,28 +288,35 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-02-0-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0", "intel.com/gpu-mei=0000-00-02-0-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:02.0"),
 						},
 						{
 							Requests:     []string{"monitor"},
 							PoolName:     "node1",
 							DeviceName:   "0000-00-03-0-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-0-0x56c0", "intel.com/gpu-mei=0000-00-03-0-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:03.0"),
 						},
 						{
 							Requests:     []string{"monitor"},
 							PoolName:     "node1",
 							DeviceName:   "0000-00-03-1-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:03.1"),
 						},
 						{
 							Requests:     []string{"monitor"},
 							PoolName:     "node1",
 							DeviceName:   "0000-00-04-0-0x0000",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:04.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:04.0"),
+						},
+						{
+							Requests:     []string{"monitor"},
+							PoolName:     "node1",
+							DeviceName:   "0000-00-05-0-0xe211",
+							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -272,6 +324,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid3": {
+					Namespace: "namespace3",
+					Name:      "monitor",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -279,7 +333,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-02-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0", "intel.com/gpu-mei=0000-00-02-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:02.0"),
 							},
 							AdminAccess: true,
 						},
@@ -289,7 +343,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-0-0x56c0", "intel.com/gpu-mei=0000-00-03-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.0"),
 							},
 							AdminAccess: true,
 						},
@@ -299,7 +353,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 							AdminAccess: true,
 						},
@@ -309,7 +363,17 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-04-0-0x0000",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:04.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:04.0"),
+							},
+							AdminAccess: true,
+						},
+						{
+							KubeletpluginDevice: kubeletplugin.Device{
+								Requests:     []string{"monitor"},
+								PoolName:     "node1",
+								DeviceName:   "0000-00-05-0-0xe211",
+								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+								Metadata:     deviceMetadata("0000:00:05.0"),
 							},
 							AdminAccess: true,
 						},
@@ -321,7 +385,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 			name: "monitoring claim, one device prepared already",
 			request: []*resourceapi.ResourceClaim{
 				testhelpers.NewMonitoringClaim(
-					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000"}),
+					"namespace3", "monitor", "uid3", "monitor", "gpu.intel.com", "node1", []string{"0000-00-02-0-0x56c0", "0000-00-03-0-0x56c0", "0000-00-03-1-0x56c0", "0000-00-04-0-0x0000", "0000-00-05-0-0xe211"}),
 			},
 			expectedResponse: map[types.UID]kubeletplugin.PrepareResult{
 				"uid3": {
@@ -331,28 +395,35 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-02-0-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0", "intel.com/gpu-mei=0000-00-02-0-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:02.0"),
 						},
 						{
 							Requests:     []string{"monitor"},
 							PoolName:     "node1",
 							DeviceName:   "0000-00-03-0-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-0-0x56c0", "intel.com/gpu-mei=0000-00-03-0-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:03.0"),
 						},
 						{
 							Requests:     []string{"monitor"},
 							PoolName:     "node1",
 							DeviceName:   "0000-00-03-1-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:03.1"),
 						},
 						{
 							Requests:     []string{"monitor"},
 							PoolName:     "node1",
 							DeviceName:   "0000-00-04-0-0x0000",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:04.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:04.0"),
+						},
+						{
+							Requests:     []string{"monitor"},
+							PoolName:     "node1",
+							DeviceName:   "0000-00-05-0-0xe211",
+							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -366,7 +437,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 						},
 					},
@@ -374,6 +445,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid3": {
+					Namespace: "namespace3",
+					Name:      "monitor",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -381,7 +454,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-02-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0", "intel.com/gpu-mei=0000-00-02-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:02.0"),
 							},
 							AdminAccess: true,
 						},
@@ -391,7 +464,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-0-0x56c0", "intel.com/gpu-mei=0000-00-03-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.0"),
 							},
 							AdminAccess: true,
 						},
@@ -401,7 +474,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 							AdminAccess: true,
 						},
@@ -411,7 +484,17 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-04-0-0x0000",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-04-0-0x0000", "intel.com/gpu-mei=0000-00-04-0-0x0000"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:04.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:04.0"),
+							},
+							AdminAccess: true,
+						},
+						{
+							KubeletpluginDevice: kubeletplugin.Device{
+								Requests:     []string{"monitor"},
+								PoolName:     "node1",
+								DeviceName:   "0000-00-05-0-0xe211",
+								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211", "intel.com/gpu-mei=0000-00-05-0-0xe211", "intel.com/gpu-i2c=0000-00-05-0-0xe211"},
+								Metadata:     deviceMetadata("0000:00:05.0"),
 							},
 							AdminAccess: true,
 						},
@@ -425,7 +508,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 						},
 					},
@@ -445,7 +528,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-03-1-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:03.1"),
 						},
 					},
 				},
@@ -459,7 +542,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 						},
 					},
@@ -474,7 +557,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-03-1-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-03-1-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:03.1"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:03.1"),
 							},
 						},
 					},
@@ -494,7 +577,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-05-0-0xe211",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:05.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -502,6 +585,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidxe": {
+					Namespace: "namespacexe",
+					Name:      "claimxe",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -509,7 +594,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-05-0-0xe211",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:05.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:05.0"),
 							},
 						},
 					},
@@ -529,7 +614,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-06-0-0xe211",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-06-0-0xe211"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:06.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:06.0"),
 						},
 					},
 				},
@@ -537,6 +622,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidvfio": {
+					Namespace: "namespacevfio",
+					Name:      "claimvfio",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -544,7 +631,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-06-0-0xe211",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-06-0-0xe211"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:06.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:06.0"),
 							},
 						},
 					},
@@ -564,7 +651,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-05-0-0xe211",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:05.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -572,6 +659,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidvfio": {
+					Namespace: "namespacevfio",
+					Name:      "claimvfio",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -579,7 +668,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-05-0-0xe211",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:05.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:05.0"),
 							},
 						},
 					},
@@ -600,7 +689,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-06-0-0xe211",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-06-0-0xe211"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:06.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:06.0"),
 						},
 					},
 				},
@@ -608,6 +697,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidxe": {
+					Namespace: "namespacexe",
+					Name:      "claimxe",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -615,7 +706,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-06-0-0xe211",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-06-0-0xe211"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:06.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:06.0"),
 							},
 						},
 					},
@@ -645,7 +736,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-02-0-0x56c0",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:02.0"),
 						},
 					},
 				},
@@ -653,6 +744,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidfa": {
+					Namespace: "namespacefa",
+					Name:      "claimfa",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -660,7 +753,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-02-0-0x56c0",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-02-0-0x56c0"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:02.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:02.0"),
 							},
 						},
 					},
@@ -687,7 +780,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-06-0-0xe211",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-06-0-0xe211"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:06.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:06.0"),
 						},
 					},
 				},
@@ -695,6 +788,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidfa": {
+					Namespace: "namespacefa",
+					Name:      "claimfa",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -702,7 +797,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-06-0-0xe211",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-06-0-0xe211"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:06.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:06.0"),
 							},
 						},
 					},
@@ -730,7 +825,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 							PoolName:     "node1",
 							DeviceName:   "0000-00-05-0-0xe211",
 							CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211"},
-							Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:05.0"}[0]}}},
+							Metadata:     deviceMetadata("0000:00:05.0"),
 						},
 					},
 				},
@@ -738,6 +833,8 @@ func TestPrepareResourceClaims(t *testing.T) {
 			initialPreparedClaims: ClaimPreparations{},
 			expectedPreparedClaims: ClaimPreparations{
 				"uidfa": {
+					Namespace: "namespacefa",
+					Name:      "claimfa",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -745,7 +842,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 								PoolName:     "node1",
 								DeviceName:   "0000-00-05-0-0xe211",
 								CDIDeviceIDs: []string{"intel.com/gpu=0000-00-05-0-0xe211"},
-								Metadata:     &kubeletplugin.DeviceMetadata{Attributes: map[string]resourceapi.DeviceAttribute{"resource.kubernetes.io/pciBusID": {StringValue: &[]string{"0000:00:05.0"}[0]}}},
+								Metadata:     deviceMetadata("0000:00:05.0"),
 							},
 						},
 					},
@@ -774,7 +871,7 @@ func TestPrepareResourceClaims(t *testing.T) {
 				"0000-00-03-1-0x56c0": {Model: "0x56c0", MemoryMiB: 8064, DeviceType: "vf", CardName: "card2", RenderDName: "renderD130", UID: "0000-00-03-1-0x56c0", VFIndex: 0, VFProfile: "flex170_m2", ParentUID: "0000-00-03-0-0x56c0", Driver: "i915", CurrentDriver: "i915"},
 				// dummy, no SR-IOV tiles
 				"0000-00-04-0-0x0000": {Model: "0x0000", MemoryMiB: 14248, DeviceType: "gpu", CardName: "card3", MEIName: "mei2", RenderDName: "renderD131", UID: "0000-00-04-0-0x0000", MaxVFs: 16, Driver: "i915", CurrentDriver: "i915"},
-				"0000-00-05-0-0xe211": {Model: "0xe211", MemoryMiB: 24576, DeviceType: "gpu", CardName: "card4", MEIName: "mei3", RenderDName: "renderD128", UID: "0000-00-05-0-0xe211", MaxVFs: 16, Driver: "xe", CurrentDriver: "xe"},
+				"0000-00-05-0-0xe211": {Model: "0xe211", MemoryMiB: 24576, DeviceType: "gpu", CardName: "card4", MEIName: "mei3", RenderDName: "renderD128", UID: "0000-00-05-0-0xe211", MaxVFs: 16, Driver: "xe", CurrentDriver: "xe", I2CName: "i2c-0"},
 				"0000-00-06-0-0xe211": {Model: "0xe211", MemoryMiB: 24576, DeviceType: "gpu", VFIODevice: "vfio0", IOMMUGroup: "15", UID: "0000-00-06-0-0xe211", MaxVFs: 0, Driver: "xe", CurrentDriver: "xe-vfio-pci"},
 			},
 			false,
@@ -897,6 +994,48 @@ func TestNodeUnprepareResources(t *testing.T) {
 							KubeletpluginDevice: kubeletplugin.Device{
 								Requests: []string{"request3"}, PoolName: "node1", DeviceName: "0000-af-00-2-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-af-00-2-0x0bda"},
 							},
+						},
+					},
+				},
+			},
+		},
+		{
+			// Could be a claim of a stuck Pod after reboot.
+			name:             "device no longer present on the node",
+			request:          []kubeletplugin.NamespacedObject{{UID: "uid4"}},
+			expectedResponse: map[types.UID]error{"uid4": nil},
+			preparedClaims: ClaimPreparations{
+				"uid4": {
+					PreparedDevices: []PreparedDevice{
+						{
+							KubeletpluginDevice: kubeletplugin.Device{
+								Requests: []string{"request4"}, PoolName: "node1", DeviceName: "0000-09-00-0-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-09-00-0-0x0bda"},
+							},
+						},
+					},
+				},
+			},
+			expectedPreparedClaims: ClaimPreparations{},
+		},
+		{
+			// Kubelet retries unprepare, e.g. when the response to the previous call was lost.
+			name:             "claim that is not prepared",
+			request:          []kubeletplugin.NamespacedObject{{UID: "uid5"}},
+			expectedResponse: map[types.UID]error{"uid5": nil},
+			preparedClaims: ClaimPreparations{
+				"uid3": {
+					PreparedDevices: []PreparedDevice{
+						{
+							KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request3"}, PoolName: "node1", DeviceName: "0000-af-00-2-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-af-00-2-0x0bda"}},
+						},
+					},
+				},
+			},
+			expectedPreparedClaims: ClaimPreparations{
+				"uid3": {
+					PreparedDevices: []PreparedDevice{
+						{
+							KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request3"}, PoolName: "node1", DeviceName: "0000-af-00-2-0x0bda", CDIDeviceIDs: []string{"intel.com/gpu=0000-af-00-2-0x0bda"}},
 						},
 					},
 				},
@@ -1392,11 +1531,7 @@ func TestPrepareSurvivabilityDevice(t *testing.T) {
 	const deviceUID = "0000-00-02-0-0x56c0"
 	const pciAddress = "0000:00:02.0"
 
-	pciAddressAttributes := &kubeletplugin.DeviceMetadata{
-		Attributes: map[string]resourceapi.DeviceAttribute{
-			"resource.kubernetes.io/pciBusID": {StringValue: &[]string{pciAddress}[0]},
-		},
-	}
+	pciAddressAttributes := deviceMetadata(pciAddress)
 
 	type testCase struct {
 		name                   string
@@ -1439,6 +1574,8 @@ func TestPrepareSurvivabilityDevice(t *testing.T) {
 			},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid2": {
+					Namespace: "namespace2",
+					Name:      "monitor",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -1475,6 +1612,8 @@ func TestPrepareSurvivabilityDevice(t *testing.T) {
 			},
 			expectedPreparedClaims: ClaimPreparations{
 				"uid1": {
+					Namespace: "namespace1",
+					Name:      "claim1",
 					PreparedDevices: []PreparedDevice{
 						{
 							KubeletpluginDevice: kubeletplugin.Device{
@@ -1619,4 +1758,502 @@ func TestWatchDevices_ContextCancelledAfterStart(t *testing.T) {
 	cancel()
 
 	waitForWatchDevicesExit(t, done, 3*time.Second)
+}
+
+//nolint:cyclop // test code
+func TestRefreshDeviceOnDiscoveryChange(t *testing.T) {
+	testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+	defer testhelpers.CleanupTest(t, "TestRefreshDeviceOnDiscoveryChange", testDirs.TestRoot)
+	if err != nil {
+		t.Fatalf("setup error: %v", err)
+	}
+
+	const deviceUID = "0000-00-02-0-0x56c0"
+	const pciAddress = "0000:00:02.0"
+
+	os.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+	defer os.Unsetenv(helpers.DevfsEnvVarName)
+
+	fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+
+	drv, err := getFakeDriver(testDirs)
+	if err != nil {
+		t.Fatalf("could not create fake driver: %v", err)
+	}
+	defer func() { _ = drv.Shutdown(context.TODO()) }()
+	drv.state.SysfsRoot = testDirs.SysfsRoot
+
+	//nolint:forcetypeassert
+	allocatable := drv.state.Allocatable.(map[string]*device.DeviceInfo)
+	if allocatable[deviceUID] == nil {
+		t.Fatalf("expected device %v in allocatable devices: %+v", deviceUID, allocatable)
+	}
+	initialDevice := allocatable[deviceUID].DeepCopy()
+
+	prepareDeviceInClaim := func() {
+		drv.state.Prepared = ClaimPreparations{
+			"claim-uid": {PreparedDevices: []PreparedDevice{{
+				KubeletpluginDevice: kubeletplugin.Device{PoolName: drv.state.NodeName, DeviceName: deviceUID},
+			}}},
+		}
+	}
+
+	testcases := []struct {
+		name       string
+		pciAddress string
+		// udevDriver is the driver reported by the udev bind event.
+		udevDriver      string
+		setup           func(t *testing.T)
+		expectedPublish bool
+		check           func(t *testing.T)
+	}{
+		{
+			name:            "device neither discoverable nor cached is ignored",
+			pciAddress:      "0000:00:03.0",
+			udevDriver:      device.SysfsXeDriverName,
+			expectedPublish: false,
+		},
+		{
+			name:       "unused cached device disappeared from sysfs is removed",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+					t.Fatalf("setup error: could not remove fake device: %v", err)
+				}
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if _, found := allocatable[deviceUID]; found {
+					t.Errorf("expected unused disappeared device to be removed from allocatable devices: %+v", allocatable)
+				}
+				if gpuCDIDeviceExists(t, drv.state, deviceUID) {
+					t.Errorf("expected GPU CDI device of unused disappeared device %v to be removed", deviceUID)
+				}
+			},
+		},
+		{
+			name:       "used cached device disappeared from sysfs is tainted",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				prepareDeviceInClaim()
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+					t.Fatalf("setup error: could not remove fake device: %v", err)
+				}
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+					t.Errorf("expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
+				}
+				if !gpuCDIDeviceExists(t, drv.state, deviceUID) {
+					t.Errorf("expected GPU CDI device of used disappeared device %v to be kept", deviceUID)
+				}
+			},
+		},
+		{
+			name:       "newly discovered device is added to allocatable devices and CDI",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				delete(allocatable, deviceUID)
+				if err := cdihelpers.RemoveDevices(drv.state.CdiCache, []string{deviceUID}); err != nil {
+					t.Fatalf("setup error: could not remove CDI device: %v", err)
+				}
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if _, found := allocatable[deviceUID]; !found {
+					t.Errorf("expected new device %v to be added to allocatable devices: %+v", deviceUID, allocatable)
+				}
+				if !gpuCDIDeviceExists(t, drv.state, deviceUID) {
+					t.Errorf("expected GPU CDI device for new device %v", deviceUID)
+				}
+			},
+		},
+		{
+			name:       "device that reappears in sysfs is untainted",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				prepareDeviceInClaim()
+				if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+					t.Fatalf("setup error: could not remove fake device: %v", err)
+				}
+				if _, err := drv.state.RefreshDeviceOnDriverEvent(pciAddress, device.SysfsXeDriverName); err != nil {
+					t.Fatalf("setup error: could not refresh disappeared device: %v", err)
+				}
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+					t.Fatalf("setup error: expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
+				}
+				fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+			},
+			expectedPublish: true,
+			check: func(t *testing.T) {
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthHealthy {
+					t.Errorf("expected reappeared device to be untainted, got: %+v", allocatable[deviceUID].HealthStatus)
+				}
+			},
+		},
+		{
+			// Bind event is processed only after the device was already unbound again.
+			name:       "outdated bind event does not change cached driver",
+			pciAddress: pciAddress,
+			udevDriver: device.SysfsXeDriverName,
+			setup: func(t *testing.T) {
+				recreateFakeGpu(t, testDirs, &device.DeviceInfo{
+					UID: deviceUID, PCIAddress: pciAddress, Model: "0x56c0", DeviceType: device.GpuDeviceType, Driver: device.SysfsXeDriverName,
+				})
+			},
+			expectedPublish: false,
+			check: func(t *testing.T) {
+				if allocatable[deviceUID].CurrentDriver != device.SysfsXeDriverName {
+					t.Errorf("expected cached driver %v, got %v", device.SysfsXeDriverName, allocatable[deviceUID].CurrentDriver)
+				}
+			},
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every case starts from the discovered and cached device.
+			fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+			allocatable[deviceUID] = initialDevice.DeepCopy()
+			drv.state.Prepared = ClaimPreparations{}
+			if err := cdihelpers.RemoveDevices(drv.state.CdiCache, []string{deviceUID}); err != nil {
+				t.Fatalf("setup error: could not remove CDI device: %v", err)
+			}
+			if err := cdihelpers.UpdateGPUDevices(drv.state.CdiCache, []*device.DeviceInfo{initialDevice.DeepCopy()}, drv.state.SkipVFIOLegacy); err != nil {
+				t.Fatalf("setup error: could not restore CDI device: %v", err)
+			}
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+
+			needToPublish, err := drv.state.RefreshDeviceOnDriverEvent(tc.pciAddress, tc.udevDriver)
+			if err != nil {
+				t.Fatalf("unexpected error refreshing device: %v", err)
+			}
+			if needToPublish != tc.expectedPublish {
+				t.Errorf("expected ResourceSlice publishing needed %v, got %v", tc.expectedPublish, needToPublish)
+			}
+			if tc.check != nil {
+				tc.check(t)
+			}
+		})
+	}
+}
+
+func TestNewDriverErrors(t *testing.T) {
+	tests := []struct {
+		name         string
+		maxGPUShares int
+		setup        func(t *testing.T, testDirs testhelpers.TestDirsType)
+		expectedErr  string
+	}{
+		{
+			// Checkpoint is not written atomically, e.g. power loss can leave it truncated.
+			name:         "corrupted prepared claims checkpoint",
+			maxGPUShares: DefaultMaxGPUShares,
+			setup: func(t *testing.T, testDirs testhelpers.TestDirsType) {
+				preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+				if err := os.WriteFile(preparedClaimsFilePath, []byte("{not json"), 0600); err != nil {
+					t.Fatalf("setup error: could not write prepared claims file: %v", err)
+				}
+			},
+			expectedErr: "failed to create new NodeState: failed to get prepared claims: failed parsing file",
+		},
+		{
+			name:         "maximum number of GPU shares over the limit",
+			maxGPUShares: device.MaxGPUSharesLimit + 1,
+			expectedErr: fmt.Sprintf("failed to create new NodeState: invalid maximum number of GPU shares: %v, it has to be between 1 and %v",
+				device.MaxGPUSharesLimit+1, device.MaxGPUSharesLimit),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+
+			config, err := newTestDriverConfig(testDirs, &GPUFlags{MaxGPUShares: tt.maxGPUShares})
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			if tt.setup != nil {
+				tt.setup(t, testDirs)
+			}
+
+			drv, err := newDriver(context.TODO(), config)
+			errorCheck(t, tt.name, tt.expectedErr, err)
+			if drv != nil {
+				t.Errorf("expected no driver on failure, got: %+v", drv)
+			}
+		})
+	}
+}
+
+func TestNewDriverOTLPMetrics(t *testing.T) {
+	tests := []struct {
+		name          string
+		otlpMetrics   bool
+		exporter      string
+		expectMetrics bool
+	}{
+		{name: "enabled", otlpMetrics: true, expectMetrics: true},
+		{name: "disabled"},
+		// Pods are not watched when metrics are not exported.
+		{name: "enabled with none exporter", otlpMetrics: true, exporter: "none"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			t.Setenv(helpers.SysfsEnvVarName, testDirs.SysfsRoot)
+			// Collector is unreachable, exporters connect lazily.
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+			t.Setenv("OTEL_METRICS_EXPORTER", tt.exporter)
+
+			config, err := newTestDriverConfig(testDirs, &GPUFlags{MaxGPUShares: DefaultMaxGPUShares, OTLPMetrics: tt.otlpMetrics})
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+
+			helperDriver, err := newDriver(context.TODO(), config)
+			if err != nil {
+				t.Fatalf("failed to create driver: %v", err)
+			}
+			drv, ok := helperDriver.(*driver)
+			if !ok {
+				t.Fatalf("unexpected driver type %T", helperDriver)
+			}
+			defer func() {
+				// Do not wait for the final export to the unreachable collector.
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				_ = drv.Shutdown(ctx)
+			}()
+
+			if (drv.claimMetrics != nil) != tt.expectMetrics {
+				t.Errorf("expected claim metrics: %v, got: %v", tt.expectMetrics, drv.claimMetrics)
+			}
+			if (drv.podWatcher != nil) != tt.expectMetrics {
+				t.Fatalf("expected Pod watcher: %v, got: %v", tt.expectMetrics, drv.podWatcher)
+			}
+			if !tt.expectMetrics {
+				return
+			}
+
+			// Pod watcher is started and lists the Pods of the node.
+			syncCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if !cache.WaitForCacheSync(syncCtx.Done(), drv.podWatcher.informer.HasSynced) {
+				t.Error("Pod watcher did not sync")
+			}
+		})
+	}
+}
+
+//nolint:cyclop // test code
+func TestUnprepareResourceClaimsCleanup(t *testing.T) {
+	const (
+		deviceUID  = "0000-00-02-0-0x56c0"
+		pciAddress = "0000:00:02.0"
+	)
+
+	preparedClaim := ClaimPreparation{PreparedDevices: []PreparedDevice{
+		{KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request1"}, PoolName: "node1", DeviceName: deviceUID}},
+	}}
+
+	tests := []struct {
+		name string
+		// unbindWhilePrepared unbinds the device from its driver outside of the DRA driver
+		// while the claim is prepared.
+		unbindWhilePrepared bool
+		// readOnlyCheckpoint makes prepared claims checkpoint file read-only.
+		readOnlyCheckpoint bool
+		expectedErr        string
+		// expectedPreparedClaims are the prepared claims in the checkpoint file after unprepare.
+		expectedPreparedClaims ClaimPreparations
+		// expectedUnexpectedDriverHealth is the UnexpectedDriver health status of the device
+		// after unprepare, empty if it was never reported.
+		expectedUnexpectedDriverHealth string
+	}{
+		{
+			name:                           "unprepare removes unexpected driver taint",
+			unbindWhilePrepared:            true,
+			expectedErr:                    "",
+			expectedPreparedClaims:         ClaimPreparations{},
+			expectedUnexpectedDriverHealth: device.HealthHealthy,
+		},
+		{
+			name:               "checkpoint write failure is reported for the claim",
+			readOnlyCheckpoint: true,
+			expectedErr:        "could not unprepare resource: failed to write prepared claims to file: ",
+			expectedPreparedClaims: ClaimPreparations{
+				"uid1": preparedClaim,
+			},
+			expectedUnexpectedDriverHealth: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.readOnlyCheckpoint && os.Geteuid() == 0 {
+				t.Skip("read-only checkpoint file does not prevent writes by root")
+			}
+
+			testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+			defer testhelpers.CleanupTest(t, tt.name, testDirs.TestRoot)
+			if err != nil {
+				t.Fatalf("setup error: %v", err)
+			}
+			t.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+
+			fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+
+			preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+			if err := WritePreparedClaimsToFile(preparedClaimsFilePath, ClaimPreparations{"uid1": preparedClaim}); err != nil {
+				t.Fatalf("setup error: could not write prepared claims to file: %v", err)
+			}
+
+			drv, err := getFakeDriver(testDirs)
+			if err != nil {
+				t.Fatalf("could not create fake driver: %v", err)
+			}
+			defer func() { _ = drv.Shutdown(context.TODO()) }()
+
+			//nolint:forcetypeassert
+			allocatable := drv.state.Allocatable.(map[string]*device.DeviceInfo)
+
+			if tt.unbindWhilePrepared {
+				recreateFakeGpu(t, testDirs, &device.DeviceInfo{
+					UID:        deviceUID,
+					PCIAddress: pciAddress,
+					Model:      "0x56c0",
+					DeviceType: device.GpuDeviceType,
+					Driver:     device.SysfsXeDriverName,
+				})
+				if _, err := drv.state.RefreshDeviceOnDriverEvent(pciAddress, ""); err != nil {
+					t.Fatalf("setup error: could not refresh device: %v", err)
+				}
+				if health := allocatable[deviceUID].HealthStatus[device.HealthStatusUnexpectedDriver]; health != device.HealthUnhealthy {
+					t.Fatalf("setup error: expected prepared device to be tainted, got health status: %+v", allocatable[deviceUID].HealthStatus)
+				}
+			}
+
+			if tt.readOnlyCheckpoint {
+				if err := os.Chmod(preparedClaimsFilePath, 0400); err != nil {
+					t.Fatalf("setup error: could not make checkpoint read-only: %v", err)
+				}
+			}
+
+			response, err := drv.UnprepareResourceClaims(context.TODO(), []kubeletplugin.NamespacedObject{{UID: "uid1"}})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(response) != 1 {
+				t.Fatalf("expected response for one claim, got: %+v", response)
+			}
+			errorCheck(t, tt.name, tt.expectedErr, response["uid1"])
+
+			preparedClaims, err := readPreparedClaimsFromFile(preparedClaimsFilePath)
+			if err != nil {
+				t.Fatalf("could not read prepared claims checkpoint: %v", err)
+			}
+			if !reflect.DeepEqual(preparedClaims, tt.expectedPreparedClaims) {
+				t.Errorf("expected prepared claims %+v, got %+v", tt.expectedPreparedClaims, preparedClaims)
+			}
+
+			if health := allocatable[deviceUID].HealthStatus[device.HealthStatusUnexpectedDriver]; health != tt.expectedUnexpectedDriverHealth {
+				t.Errorf("expected %v health status %q, got: %+v", device.HealthStatusUnexpectedDriver, tt.expectedUnexpectedDriverHealth, allocatable[deviceUID].HealthStatus)
+			}
+		})
+	}
+}
+
+//nolint:cyclop // test code
+func TestUnprepareRemovesAbsentDevice(t *testing.T) {
+	const (
+		deviceUID  = "0000-00-02-0-0x56c0"
+		pciAddress = "0000:00:02.0"
+	)
+
+	testDirs, err := testhelpers.NewTestDirs(device.DriverName)
+	defer testhelpers.CleanupTest(t, "TestUnprepareRemovesAbsentDevice", testDirs.TestRoot)
+	if err != nil {
+		t.Fatalf("setup error: %v", err)
+	}
+	t.Setenv(helpers.DevfsEnvVarName, testDirs.DevfsRoot)
+
+	fakeSurvivabilityGpu(t, testDirs, deviceUID, false)
+
+	preparedClaim := ClaimPreparation{PreparedDevices: []PreparedDevice{
+		{KubeletpluginDevice: kubeletplugin.Device{Requests: []string{"request1"}, PoolName: "node1", DeviceName: deviceUID}},
+	}}
+	preparedClaimsFilePath := path.Join(testDirs.KubeletPluginDir, device.PreparedClaimsFileName)
+	if err := WritePreparedClaimsToFile(preparedClaimsFilePath, ClaimPreparations{"uid1": preparedClaim, "uid2": preparedClaim}); err != nil {
+		t.Fatalf("setup error: could not write prepared claims to file: %v", err)
+	}
+
+	drv, err := getFakeDriver(testDirs)
+	if err != nil {
+		t.Fatalf("could not create fake driver: %v", err)
+	}
+	defer func() { _ = drv.Shutdown(context.TODO()) }()
+	drv.state.SysfsRoot = testDirs.SysfsRoot
+
+	//nolint:forcetypeassert
+	allocatable := drv.state.Allocatable.(map[string]*device.DeviceInfo)
+
+	if err := os.RemoveAll(path.Join(testDirs.SysfsRoot, device.SysfsPCIDevicesPath, pciAddress)); err != nil {
+		t.Fatalf("setup error: could not remove fake device: %v", err)
+	}
+	if _, err := drv.state.RefreshDeviceOnDriverEvent(pciAddress, ""); err != nil {
+		t.Fatalf("setup error: could not refresh disappeared device: %v", err)
+	}
+	if health := allocatable[deviceUID].HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+		t.Fatalf("setup error: expected disappeared device to be tainted as absent, got: %+v", allocatable[deviceUID].HealthStatus)
+	}
+
+	// Device is still used by the other claim, it stays tainted.
+	needToPublish, err := drv.state.Unprepare(context.TODO(), "uid1")
+	if err != nil {
+		t.Fatalf("unexpected error unpreparing first claim: %v", err)
+	}
+	if needToPublish {
+		t.Error("expected no ResourceSlice publishing needed while absent device is still in use")
+	}
+	if allocatableDevice, found := allocatable[deviceUID]; !found {
+		t.Fatal("expected absent device still in use to stay in allocatable devices")
+	} else if health := allocatableDevice.HealthStatus[device.HealthStatusDeviceAbsent]; health != device.HealthUnhealthy {
+		t.Errorf("expected absent device still in use to stay tainted, got: %+v", allocatableDevice.HealthStatus)
+	}
+	if !gpuCDIDeviceExists(t, drv.state, deviceUID) {
+		t.Errorf("expected GPU CDI device of absent device still in use %v to be kept", deviceUID)
+	}
+
+	// Last claim using the device is unprepared, the device is removed.
+	needToPublish, err = drv.state.Unprepare(context.TODO(), "uid2")
+	if err != nil {
+		t.Fatalf("unexpected error unpreparing second claim: %v", err)
+	}
+	if !needToPublish {
+		t.Error("expected ResourceSlice publishing needed after absent device removal")
+	}
+	if _, found := allocatable[deviceUID]; found {
+		t.Errorf("expected absent device no longer in use to be removed from allocatable devices: %+v", allocatable)
+	}
+	if gpuCDIDeviceExists(t, drv.state, deviceUID) {
+		t.Errorf("expected GPU CDI device of removed absent device %v to be removed", deviceUID)
+	}
 }

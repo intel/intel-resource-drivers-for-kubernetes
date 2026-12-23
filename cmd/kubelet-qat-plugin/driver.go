@@ -117,7 +117,7 @@ func newDriver(ctx context.Context, config *helpers.Config) (helpers.Driver, err
 
 	detectedVFDevices := device.GetCDIDevices(pfdevices)
 
-	state, err := newNodeState(detectedVFDevices, config.CommonFlags.CdiRoot, preparedClaimsFilePath, config.CommonFlags.NodeName)
+	state, err := newNodeState(detectedVFDevices, preparedClaimsFilePath, config.CommonFlags.NodeName, config.CommonFlags.CDIRoots)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new NodeState: %v", err)
 	}
@@ -181,4 +181,9 @@ func (d *driver) HandleError(ctx context.Context, err error, message string) {
 	}
 
 	runtime.HandleErrorWithContext(ctx, err, message)
+}
+
+// Stub for K8s v1.37 where this became mandatory.
+func (d *driver) WatchHealthStatus(ctx context.Context, healthStatusCh chan<- kubeletplugin.DeviceHealthReport) error {
+	return kubeletplugin.ErrHealthNotSupported
 }

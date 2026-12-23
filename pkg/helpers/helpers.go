@@ -22,15 +22,15 @@ import (
 )
 
 const (
-	DefaultCDIRoot                   = "/etc/cdi"
 	DefaultKubeletPath               = "/var/lib/kubelet/"
 	DefaultKubeletPluginDir          = DefaultKubeletPath + "plugins/"
 	DefaultKubeletPluginsRegistryDir = DefaultKubeletPath + "plugins_registry/"
 )
 
 var (
-	TestSysfsRoot = AddRandomString("/tmp/sysfsroot")
-	TestDevfsRoot = AddRandomString("/tmp/devfsroot")
+	DefaultCDIRoots = []string{"/etc/cdi", "/var/run/cdi"}
+	TestSysfsRoot   = AddRandomString("/tmp/sysfsroot")
+	TestDevfsRoot   = AddRandomString("/tmp/devfsroot")
 )
 
 type Flags struct {
@@ -41,7 +41,9 @@ type Flags struct {
 	KubeletPluginDir          string
 	KubeletPluginsRegistryDir string
 
-	CdiRoot string
+	// Comma-separated list of absolute paths.
+	// Validation is done in the plugin.
+	CDIRoots []string
 }
 
 type Config struct {
@@ -59,7 +61,7 @@ func NewApp(driverName string, newDriver func(ctx context.Context, config *Confi
 	flags := &Flags{
 		loggingConfig:             NewLoggingConfig(),
 		NodeName:                  nodeName,
-		CdiRoot:                   DefaultCDIRoot,
+		CDIRoots:                  DefaultCDIRoots,
 		KubeletPluginDir:          filepath.Join(DefaultKubeletPluginDir, driverName),
 		KubeletPluginsRegistryDir: DefaultKubeletPluginsRegistryDir,
 	}
@@ -71,12 +73,16 @@ func NewApp(driverName string, newDriver func(ctx context.Context, config *Confi
 			Destination: &flags.NodeName,
 			EnvVars:     []string{"NODE_NAME"},
 		},
-		&cli.StringFlag{
-			Name:        "cdi-root",
-			Usage:       "Absolute path to the directory where CDI files will be generated.",
-			Value:       DefaultCDIRoot,
-			Destination: &flags.CdiRoot,
-			EnvVars:     []string{"CDI_ROOT"},
+		&cli.MultiStringFlag{
+			Target: &cli.StringSliceFlag{
+				Name:    "cdi-root",
+				Usage:   "Comma-separated list of absolute paths to the directories where CDI files will be generated.",
+				EnvVars: []string{"CDI_ROOT"},
+			},
+			Value: DefaultCDIRoots,
+			// To keep backwards compatibility, the parameter name is still singular,
+			// while the struct field is plural (CDIRoots).
+			Destination: &flags.CDIRoots,
 		},
 	}
 	cliFlags = append(cliFlags, driverCliFlags...)
@@ -121,17 +127,19 @@ func StartPlugin(ctx context.Context, config *Config, newDriver func(ctx context
 		return err
 	}
 
-	info, err := os.Stat(config.CommonFlags.CdiRoot)
-	switch {
-	case err != nil && os.IsNotExist(err):
-		err := os.MkdirAll(config.CommonFlags.CdiRoot, 0750)
-		if err != nil {
+	for _, cdiRoot := range config.CommonFlags.CDIRoots {
+		info, err := os.Stat(cdiRoot)
+		switch {
+		case err != nil && os.IsNotExist(err):
+			err := os.MkdirAll(cdiRoot, 0750)
+			if err != nil {
+				return err
+			}
+		case err != nil:
 			return err
+		case !info.IsDir():
+			return fmt.Errorf("path for CDI file generation %v is not a directory: '%v'", cdiRoot, err)
 		}
-	case err != nil:
-		return err
-	case !info.IsDir():
-		return fmt.Errorf("path for CDI file generation is not a directory: '%v'", err)
 	}
 
 	driver, err := newDriver(ctx, config)

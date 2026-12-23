@@ -20,7 +20,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-func DiscoverMEIDeviceForGPU(sysfsDriverDir string, sysfsDeviceDir string) string {
+func DiscoverMEIDeviceForGPU(sysfsDeviceDir string) string {
 	if meiName := discoverMEIDeviceFromClassMEI(sysfsDeviceDir); meiName != "" {
 		return meiName
 	}
@@ -46,7 +46,7 @@ func DiscoverMEIDeviceForGPU(sysfsDriverDir string, sysfsDeviceDir string) strin
 }
 
 func discoverMEIDeviceFromClassMEI(sysfsDeviceDir string) string {
-	meiClassDir := path.Join(helpers.GetSysfsRoot(device.SysfsMEIpath), device.SysfsMEIpath)
+	meiClassDir := path.Join(helpers.GetSysfsRoot(""), device.SysfsMEIpath)
 	entries, err := os.ReadDir(meiClassDir)
 	if err != nil {
 		return ""

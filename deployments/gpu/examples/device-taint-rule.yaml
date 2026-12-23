@@ -1,0 +1,13 @@
+apiVersion: resource.k8s.io/v1
+kind: DeviceTaintRule
+metadata:
+  name: arrow-reserved-0000-04-00-0-0xe211
+spec:
+  deviceSelector:
+    driver: gpu.intel.com
+    pool: arrow
+    device: 0000-04-00-0-0xe211
+  taint:
+    key: gpu.intel.com/reservedDoNotUse
+    value: "true"
+    effect: NoSchedule

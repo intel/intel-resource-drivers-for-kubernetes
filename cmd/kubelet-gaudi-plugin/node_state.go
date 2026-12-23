@@ -33,13 +33,13 @@ type nodeState struct {
 	gaudiNetPath  string
 }
 
-func newNodeState(detectedDevices map[string]*device.DeviceInfo, cdiRoot, preparedClaimsFilePath, nodeName, gaudiHookPath string) (*nodeState, error) {
+func newNodeState(detectedDevices map[string]*device.DeviceInfo, preparedClaimsFilePath, nodeName, gaudiHookPath string, cdiRoots []string) (*nodeState, error) {
 	for ddev := range detectedDevices {
 		klog.V(3).Infof("new device: %+v", ddev)
 	}
 
 	klog.V(5).Info("Refreshing CDI registry")
-	if err := cdiapi.Configure(cdiapi.WithSpecDirs(cdiRoot)); err != nil {
+	if err := cdiapi.Configure(cdiapi.WithSpecDirs(cdiRoots...)); err != nil {
 		return nil, fmt.Errorf("unable to refresh the CDI registry: %v", err)
 	}
 
@@ -123,6 +123,12 @@ func (s *nodeState) GetResources() resourceslice.DriverResources {
 				newDevice.Attributes["pciRoot"] = resourcev1.DeviceAttribute{
 					StringValue: &parts[1],
 				}
+			}
+		}
+
+		if gaudi.NUMANode != nil {
+			newDevice.Attributes[deviceattribute.StandardDeviceAttributeNUMANode] = resourcev1.DeviceAttribute{
+				IntValue: gaudi.NUMANode,
 			}
 		}
 

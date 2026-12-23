@@ -21,6 +21,7 @@ spec:
       - name: kubelet-plugin
         image: ghcr.io/intel/intel-gpu-resource-driver:latest
         command: ["/kubelet-gpu-plugin"]
+        args: ["--otlp-metrics=false"]
         ports:
         - name: healthcheck
           containerPort: 51516
@@ -39,6 +40,10 @@ spec:
           periodSeconds: 30
           timeoutSeconds: 10
         env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "http://otel-collector.default.svc.cluster.local:4318"
+        - name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: "http/protobuf"
         - name: NODE_NAME
           valueFrom:
             fieldRef:
@@ -60,9 +65,12 @@ spec:
           mountPath: /var/run/cdi
         - name: sysfs
           mountPath: "/sysfs"
+        #- name: devfs
+        #  mountPath: "/dev"
         - name: xpumd-socket
           mountPath: "/run/xpumd"
         securityContext:
+          # Uncomment devfs volume and volume mount if running without privileged access to /dev
           privileged: true
           capabilities:
             drop: [ "ALL" ]
@@ -88,6 +96,10 @@ spec:
       - name: sysfs
         hostPath:
           path: /sys
+      # Used for discovery when running without privileged access to /dev
+      #- name: devfs
+      #  hostPath:
+      #    path: /dev
       - name: xpumd-socket
         hostPath:
           path: /run/xpumd
@@ -108,6 +120,10 @@ rules:
 - apiGroups: [""]
   resources: ["nodes"]
   verbs: ["get"]
+# Pods of the node, for the OTLP claim metrics.
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["list", "watch"]
 - apiGroups: ["resource.k8s.io"]
   resources: ["resourceslices"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

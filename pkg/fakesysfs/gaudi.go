@@ -81,6 +81,14 @@ func setupPCIDevice(sysfsRoot string, gaudi *device.DeviceInfo) error {
 		return fmt.Errorf("writing PCI device file: %v", writeErr)
 	}
 
+	// /sys/devices/<pciRoot>/<pciAddress>/numa_node
+	// The kernel always creates the file, with -1 for a device with no NUMA affinity.
+	if gaudi.NUMANode != nil {
+		if writeErr := helpers.WriteFile(path.Join(pciDevDir, "numa_node"), fmt.Sprint(*gaudi.NUMANode)); writeErr != nil {
+			return fmt.Errorf("writing PCI device file: %v", writeErr)
+		}
+	}
+
 	// /sys/devices/<pciRoot>/<pciAddress>/module_id
 	if writeErr := helpers.WriteFile(path.Join(pciDevDir, "module_id"), fmt.Sprintf("%v", gaudi.DeviceIdx)); writeErr != nil {
 		return fmt.Errorf("creating PCI device file: %v", writeErr)

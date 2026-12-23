@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	containerDevdriPath  = "/dev/dri"
-	containerDevPath     = "/dev"
-	containerDevVFIOPath = "/dev/vfio"
+	containerDevdriPath         = "/dev/dri"
+	containerDevPath            = "/dev"
+	containerDevVFIOPath        = "/dev/vfio"
+	containerDevVFIODevicesPath = "/dev/vfio/devices"
 )
 
 func getGPUSpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
@@ -46,7 +47,17 @@ func getMEISpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
 	return meiSpecs
 }
 
-func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) error {
+func getI2CSpecs(cdiCache *cdiapi.Cache) []*cdiapi.Spec {
+	i2cSpecs := []*cdiapi.Spec{}
+	for _, cdiSpec := range cdiCache.GetVendorSpecs(device.CDIVendor) {
+		if cdiSpec.Kind == device.CDII2CKind {
+			i2cSpecs = append(i2cSpecs, cdiSpec)
+		}
+	}
+	return i2cSpecs
+}
+
+func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo, skipVFIOLegacy bool) error {
 	for _, spec := range getGPUSpecs(cdiCache) {
 		if err := cdiCache.RemoveSpec(filepath.Base(spec.GetPath())); err != nil {
 			return fmt.Errorf("failed to remove old GPU CDI spec %v: %v", spec, err)
@@ -55,7 +66,7 @@ func replaceGPUCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) erro
 
 	klog.V(5).Infof("Adding %v GPU devices to new spec", len(devices))
 	gpuSpec := &specs.Spec{Kind: device.CDIKind}
-	addGPUDevicesToGPUSpec(devices, gpuSpec)
+	addGPUDevicesToGPUSpec(devices, gpuSpec, skipVFIOLegacy)
 
 	if err := writeSpecSpec(cdiCache, gpuSpec, ""); err != nil {
 		return fmt.Errorf("failed adding devices to new GPU CDI spec: %v", err)
@@ -82,13 +93,37 @@ func replaceMEICDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) erro
 	return nil
 }
 
+func replaceI2CCDISpecs(cdiCache *cdiapi.Cache, devices device.DevicesInfo) error {
+	for _, spec := range getI2CSpecs(cdiCache) {
+		if err := cdiCache.RemoveSpec(filepath.Base(spec.GetPath())); err != nil {
+			return fmt.Errorf("failed to remove old I2C CDI spec %v: %v", spec, err)
+		}
+	}
+
+	klog.V(5).Infof("Adding %v I2C devices to new spec", len(devices))
+	i2cSpec := &specs.Spec{Kind: device.CDII2CKind}
+	addI2CDevicesToI2CSpec(devices, i2cSpec)
+
+	if err := writeSpecSpec(cdiCache, i2cSpec, ""); err != nil {
+		return fmt.Errorf("failed adding devices to new I2C CDI spec: %v", err)
+	}
+
+	return nil
+}
+
 // AddDetectedDevicesToCDIRegistry adds detected devices into cdi registry after deleting old specs.
-func AddDetectedDevicesToCDIRegistry(cdiCache *cdiapi.Cache, detectedDevices device.DevicesInfo) error {
-	if err := replaceGPUCDISpecs(cdiCache, detectedDevices); err != nil {
+// When skipVFIOLegacy is true, legacy VFIO device nodes are not added to the CDI specs of
+// VFIO-bound devices.
+func AddDetectedDevicesToCDIRegistry(cdiCache *cdiapi.Cache, detectedDevices device.DevicesInfo, skipVFIOLegacy bool) error {
+	if err := replaceGPUCDISpecs(cdiCache, detectedDevices, skipVFIOLegacy); err != nil {
 		return err
 	}
 
-	return replaceMEICDISpecs(cdiCache, detectedDevices)
+	if err := replaceMEICDISpecs(cdiCache, detectedDevices); err != nil {
+		return err
+	}
+
+	return replaceI2CCDISpecs(cdiCache, detectedDevices)
 }
 
 // writeSpecSpec writes a CDI spec.Spec, generates a new name, if no name is given.
@@ -152,7 +187,48 @@ func addMEIDevicesToMEISpec(devices device.DevicesInfo, spec *specs.Spec) {
 	}
 }
 
-func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec) {
+func addI2CDevicesToI2CSpec(devices device.DevicesInfo, spec *specs.Spec) {
+	devfsRoot := helpers.GetDevfsRoot("")
+	kmsgDevicePresent := false
+	// test if /dev/kmsg is present, to be added into DeviceNodes.
+	if _, err := os.Stat(path.Join(devfsRoot, "kmsg")); err == nil {
+		klog.V(5).Info("/dev/kmsg is present, adding to I2C device CDI spec.")
+		kmsgDevicePresent = true
+	}
+
+	for _, newDevice := range devices {
+		if newDevice.I2CName == "" {
+			continue
+		}
+
+		newCDIDevice := specs.Device{
+			Name: newDevice.UID,
+			ContainerEdits: specs.ContainerEdits{
+				DeviceNodes: []*specs.DeviceNode{
+					{
+						Path:     path.Join(containerDevPath, newDevice.I2CName),
+						HostPath: path.Join(devfsRoot, newDevice.I2CName),
+						Type:     "c",
+					},
+				},
+			},
+		}
+
+		if kmsgDevicePresent {
+			newCDIDevice.ContainerEdits.DeviceNodes = append(
+				newCDIDevice.ContainerEdits.DeviceNodes, &specs.DeviceNode{
+					Path:     path.Join(containerDevPath, "kmsg"),
+					HostPath: path.Join(devfsRoot, "kmsg"),
+					Type:     "c",
+				},
+			)
+		}
+
+		spec.Devices = append(spec.Devices, newCDIDevice)
+	}
+}
+
+func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec, skipVFIOLegacy bool) {
 	for _, newDevice := range devices {
 		// A device in survivability mode has no DRM devices, only the MEI device that is used for
 		// firmware reflashing, and MEI devices have their own CDI spec.
@@ -164,7 +240,7 @@ func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec) {
 		newCDIDevice := specs.Device{
 			Name: newDevice.UID,
 		}
-		addDeviceContainerEdits(newDevice, &newCDIDevice)
+		addDeviceContainerEdits(newDevice, &newCDIDevice, skipVFIOLegacy)
 
 		// CDI spec validation rejects devices without container edits, and such a device could not
 		// be used for anything anyway.
@@ -177,10 +253,10 @@ func addGPUDevicesToGPUSpec(devices device.DevicesInfo, spec *specs.Spec) {
 	}
 }
 
-func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Device) {
+func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Device, skipVFIOLegacy bool) {
 	if newdevice.IsVFIOBound() {
 		klog.V(5).Infof("Adding VFIO edits for device %v", newdevice.UID)
-		addVFIOEdits(newdevice, cdiDevice)
+		addVFIOEdits(newdevice, cdiDevice, skipVFIOLegacy)
 	}
 	if newdevice.IsDRMBound() {
 		klog.V(5).Infof("Adding DRM edits for device %v", newdevice.UID)
@@ -188,11 +264,51 @@ func addDeviceContainerEdits(newdevice *device.DeviceInfo, cdiDevice *specs.Devi
 	}
 }
 
-func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
-	devVFIOPath := path.Join(helpers.GetDevfsRoot(device.DevfsVFIOPath), device.DevfsVFIOPath)
-
+func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device, skipVFIOLegacy bool) {
 	cdiDevice.ContainerEdits = specs.ContainerEdits{
-		DeviceNodes: []*specs.DeviceNode{
+		Env: []string{
+			fmt.Sprintf("PCIDEVICE_%s=%s", newDevice.UID, newDevice.PCIAddress),
+		},
+	}
+
+	iommufdDeviceNodes(newDevice, cdiDevice)
+	if !skipVFIOLegacy {
+		iommuLegacyDeviceNodes(newDevice, cdiDevice)
+	}
+}
+
+func iommufdDeviceNodes(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
+	// No iommufd available.
+	if newDevice.VFIODevice == "" {
+		return
+	}
+
+	devfsRoot := helpers.GetDevfsRoot(device.DevfsVFIOPath)
+	devVFIOPath := path.Join(devfsRoot, device.DevfsVFIODevicesPath)
+	cdiDevice.ContainerEdits.DeviceNodes = append(
+		cdiDevice.ContainerEdits.DeviceNodes, []*specs.DeviceNode{
+			{
+				Path:     path.Join(containerDevVFIODevicesPath, newDevice.VFIODevice),
+				HostPath: path.Join(devVFIOPath, newDevice.VFIODevice),
+				Type:     "c",
+			},
+			{
+				Path:     path.Join(containerDevPath, device.DevfsIOMMUPath),
+				HostPath: path.Join(devfsRoot, device.DevfsIOMMUPath),
+				Type:     "c",
+			},
+		}...)
+}
+
+func iommuLegacyDeviceNodes(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
+	// No legacy VFIO available?
+	if newDevice.IOMMUGroup == "" {
+		return
+	}
+
+	devVFIOPath := path.Join(helpers.GetDevfsRoot(device.DevfsVFIOPath), device.DevfsVFIOPath)
+	cdiDevice.ContainerEdits.DeviceNodes = append(
+		cdiDevice.ContainerEdits.DeviceNodes, []*specs.DeviceNode{
 			{
 				Path:     path.Join(containerDevVFIOPath, newDevice.IOMMUGroup),
 				HostPath: path.Join(devVFIOPath, newDevice.IOMMUGroup),
@@ -203,13 +319,7 @@ func addVFIOEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
 				HostPath: path.Join(devVFIOPath, "vfio"),
 				Type:     "c",
 			},
-			{
-				Path:     path.Join(containerDevVFIOPath, "devices", newDevice.VFIODevice),
-				HostPath: path.Join(devVFIOPath, "devices", newDevice.VFIODevice),
-				Type:     "c",
-			},
-		},
-	}
+		}...)
 }
 
 func addDRMEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
@@ -242,6 +352,7 @@ func addDRMEdits(newDevice *device.DeviceInfo, cdiDevice *specs.Device) {
 
 // Add GPU specific by-path mounts to the spec.
 func addBypathMounts(info *device.DeviceInfo, spec *specs.Device, dridevPath string) {
+
 	containerBypathPath := filepath.Join(containerDevdriPath, "by-path")
 	bypathPath := filepath.Join(dridevPath, "by-path")
 
@@ -267,8 +378,9 @@ func addBypathMounts(info *device.DeviceInfo, spec *specs.Device, dridevPath str
 
 // UpdateGPUDevices removes existing entries from CDI registry and adds new entries based
 // on up supplied DevicesInfo. It is called from udev monitoring when GPU is bound to the
-// driver, not during startup discovery.
-func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceInfo) error {
+// driver, not during startup discovery. When skipVFIOLegacy is true, legacy VFIO device nodes are
+// not added to the CDI specs of VFIO-bound devices.
+func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceInfo, skipVFIOLegacy bool) error {
 	devicesToRemove := []string{}
 	for _, deviceToUpdate := range devicesToUpdate {
 		devicesToRemove = append(devicesToRemove, deviceToUpdate.UID)
@@ -281,11 +393,14 @@ func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceIn
 			klog.V(5).Infof("Device %v is not bound to any no driver, skipping CDI creation", deviceToAdd.UID)
 			continue
 		}
-		if err := addGPUDevice(cdiCache, deviceToAdd); err != nil {
+		if err := addGPUDevice(cdiCache, deviceToAdd, skipVFIOLegacy); err != nil {
 			return fmt.Errorf("failed to add updated GPU device to CDI spec: %v", err)
 		}
 		if err := addMEIDevice(cdiCache, deviceToAdd); err != nil {
 			return fmt.Errorf("failed to add updated MEI device to CDI spec: %v", err)
+		}
+		if err := addI2CDevice(cdiCache, deviceToAdd); err != nil {
+			return fmt.Errorf("failed to add updated I2C device to CDI spec: %v", err)
 		}
 	}
 
@@ -293,7 +408,7 @@ func UpdateGPUDevices(cdiCache *cdiapi.Cache, devicesToUpdate []*device.DeviceIn
 }
 
 // addGPUDevice adds a new GPU device entry into cdi registry.
-func addGPUDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
+func addGPUDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo, skipVFIOLegacy bool) error {
 	gpuSpecs := getGPUSpecs(cdiCache)
 	var gpuSpec *specs.Spec
 	var name string
@@ -304,7 +419,7 @@ func addGPUDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
 		name = filepath.Base(gpuSpecs[0].GetPath())
 	}
 
-	addGPUDevicesToGPUSpec(device.DevicesInfo{newDevice.UID: newDevice}, gpuSpec)
+	addGPUDevicesToGPUSpec(device.DevicesInfo{newDevice.UID: newDevice}, gpuSpec, skipVFIOLegacy)
 
 	if err := writeSpecSpec(cdiCache, gpuSpec, name); err != nil {
 		return fmt.Errorf("failed adding devices to new GPU CDI spec: %v", err)
@@ -334,10 +449,32 @@ func addMEIDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
 	return nil
 }
 
-// RemoveDevices removes the CDI devices from both - GPU and MEI specs.
+// addI2CDevice adds a new I2C device entry into cdi registry.
+func addI2CDevice(cdiCache *cdiapi.Cache, newDevice *device.DeviceInfo) error {
+	i2cSpecs := getI2CSpecs(cdiCache)
+	var i2cSpec *specs.Spec
+	var name string
+	if len(i2cSpecs) == 0 {
+		i2cSpec = &specs.Spec{Kind: device.CDII2CKind}
+	} else {
+		i2cSpec = i2cSpecs[0].Spec
+		name = filepath.Base(i2cSpecs[0].GetPath())
+	}
+
+	addI2CDevicesToI2CSpec(device.DevicesInfo{newDevice.UID: newDevice}, i2cSpec)
+
+	if err := writeSpecSpec(cdiCache, i2cSpec, name); err != nil {
+		return fmt.Errorf("failed adding devices to new I2C CDI spec: %v", err)
+	}
+
+	return nil
+}
+
+// RemoveDevices removes the CDI devices from GPU, MEI and I2C specs.
 func RemoveDevices(cdiCache *cdiapi.Cache, deviceUIDs []string) error {
 	supportedSpecs := getGPUSpecs(cdiCache)
 	supportedSpecs = append(supportedSpecs, getMEISpecs(cdiCache)...)
+	supportedSpecs = append(supportedSpecs, getI2CSpecs(cdiCache)...)
 
 	for _, oldDevice := range deviceUIDs {
 		for _, spec := range supportedSpecs {

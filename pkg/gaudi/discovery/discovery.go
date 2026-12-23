@@ -99,6 +99,14 @@ func scanDevicesFromDriverDirFiles(driverDirFiles []os.DirEntry, sysfsDriverDir,
 			newDeviceInfo.PCIRoot = *pciRootAttribute.Value.StringValue
 		}
 
+		numaNodeAttribute, err := deviceAttribute.GetNUMANodeAttributeByPCIBusID(
+			devicePCIAddress, deviceAttribute.ScalarAttribute, deviceAttribute.WithFSFromRoot(sysfsRoot))
+		if err != nil {
+			klog.V(5).Infof("could not detect NUMA node for %v: %v", devicePCIAddress, err)
+		} else {
+			newDeviceInfo.NUMANode = numaNodeAttribute.Value.IntValue
+		}
+
 		// Set user-friendly ModelName field.
 		newDeviceInfo.SetModelName()
 

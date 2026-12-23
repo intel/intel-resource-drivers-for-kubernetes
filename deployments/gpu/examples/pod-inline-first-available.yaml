@@ -22,13 +22,13 @@ spec:
   containers:
   - name: with-resource
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/dri/ && sleep 20"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/dri/ && sleep 1h & wait"]
     resources:
       claims:
       - name: resource
   - name: without-resource
     image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-    command: ["sh", "-c", "ls -la /dev/ && sleep 20"]
+    command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/ && sleep 1h & wait"]
   resourceClaims:
   - name: resource
     resourceClaimTemplateName: claim1

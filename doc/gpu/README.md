@@ -37,7 +37,8 @@ Supported Kubernetes versions are listed below:
 | v0.9.0            | Kubernetes v1.32+                | unsupported | Structured Parameters          |
 | v0.10.0           | Kubernetes v1.34+                | unsupported | Structured Parameters          |
 | v0.11.0           | Kubernetes v1.34+                | unsupported | Structured Parameters          |
-| v0.12.0           | Kubernetes v1.36+                | supported   | Structured Parameters          |
+| v0.12.0           | Kubernetes v1.36+                | unsupported | Structured Parameters          |
+| v0.13.0           | Kubernetes v1.37+                | supported   | Structured Parameters          |
 
 ## Documentation
 

@@ -118,7 +118,7 @@ func TestStartPlugin(t *testing.T) {
 			config: &Config{
 				CommonFlags: &Flags{
 					KubeletPluginDir: "/tmp/testKubeletPluginDir",
-					CdiRoot:          "/tmp/testCdiRoot",
+					CDIRoots:         []string{"/tmp/testCdiRoot"},
 				},
 			},
 			newDriver: func(ctx context.Context, config *Config) (Driver, error) {
@@ -131,7 +131,7 @@ func TestStartPlugin(t *testing.T) {
 			config: &Config{
 				CommonFlags: &Flags{
 					KubeletPluginDir: "/tmp/testKubeletPluginDir",
-					CdiRoot:          "/dev/null/cdi",
+					CDIRoots:         []string{"/dev/null/cdi"},
 				},
 			},
 			expectedError: "stat /dev/null/cdi: not a directory",
@@ -141,7 +141,7 @@ func TestStartPlugin(t *testing.T) {
 			config: &Config{
 				CommonFlags: &Flags{
 					KubeletPluginDir: "/tmp/testKubeletPluginDir",
-					CdiRoot:          "/tmp/testfile",
+					CDIRoots:         []string{"/tmp/testfile"},
 				},
 			},
 			setup: func() {
@@ -149,7 +149,7 @@ func TestStartPlugin(t *testing.T) {
 					t.Fatalf("Failed to write file: %v", err)
 				}
 			},
-			expectedError: "path for CDI file generation is not a directory: '<nil>'",
+			expectedError: "path for CDI file generation /tmp/testfile is not a directory: '<nil>'",
 		},
 	}
 
@@ -159,7 +159,9 @@ func TestStartPlugin(t *testing.T) {
 				tt.setup()
 			}
 			defer os.RemoveAll(tt.config.CommonFlags.KubeletPluginDir)
-			defer os.RemoveAll(tt.config.CommonFlags.CdiRoot)
+			for _, cdiRoot := range tt.config.CommonFlags.CDIRoots {
+				defer os.RemoveAll(cdiRoot)
+			}
 			defer os.Remove("/tmp/testfile")
 
 			ctx := context.Background()

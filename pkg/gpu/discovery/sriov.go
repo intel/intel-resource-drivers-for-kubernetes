@@ -49,7 +49,7 @@ func detectSRIOV(newDeviceInfo *device.DeviceInfo, sysfsDevicesDir string, devic
 		parentUID := helpers.DeviceUIDFromPCIinfo(parentPCIAddress, deviceID)
 
 		newDeviceInfo.VFIndex = vfIdx
-		newDeviceInfo.Millicores = initialMillicores
+		newDeviceInfo.Millicores = device.MaxMillicores
 		newDeviceInfo.ParentUID = parentUID
 		newDeviceInfo.DeviceType = device.VfDeviceType
 		klog.V(5).Infof("physfn OK, device %v is a VF from %v", newDeviceInfo.UID, newDeviceInfo.ParentUID)
@@ -83,7 +83,10 @@ func detectSRIOV(newDeviceInfo *device.DeviceInfo, sysfsDevicesDir string, devic
 
 func deduceVfIdx(sysfsDevicesDir string, parentDBDF string, vfDBDF string) (uint64, error) {
 	filePath := path.Join(sysfsDevicesDir, parentDBDF, "virtfn*")
-	files, _ := filepath.Glob(filePath)
+	files, err := filepath.Glob(filePath)
+	if err != nil {
+		return 0, fmt.Errorf("could not find PF %v symlink to VF %v", parentDBDF, vfDBDF)
+	}
 
 	for _, virtfn := range files {
 		klog.V(5).Infof("Checking %v", virtfn)

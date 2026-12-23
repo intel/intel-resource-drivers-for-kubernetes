@@ -11,9 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/url"
+	"strings"
 	"time"
 
-	xpumapi "github.com/intel/xpumanager/xpumd/exporter/intelxpuinfo/api/deviceinfo/v1alpha1"
+	xpumapi "github.com/intel/xpumanager/xpumd/exporter/intelxpuinfo/api/deviceinfo/v1alpha2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"k8s.io/klog/v2"
@@ -148,6 +151,24 @@ func (d *driver) ConsumeXPUMDDeviceDetails(ctx context.Context, devices []*xpuma
 	d.broadcastHealthUpdateWithResponse(response)
 }
 
+// decodeFirmwareVersion URL-decodes the XPUMD-supplied firmware version, e.g.
+// "Major+%3A+203%2C+Major+VCN+%3A+0" becomes "Major : 203, Major VCN : 0".
+// Versions that cannot be decoded are returned with plus characters replaced
+// with spaces.
+func decodeFirmwareVersion(version string) string {
+	// Hack for special URL char in fgx fw version.
+	// FIXME: when sysman fixes firmware versions parsing.
+	sanitizedVersion := strings.ReplaceAll(version, "%15", "")
+	decoded, err := url.QueryUnescape(sanitizedVersion)
+	if err != nil {
+		klog.Warningf("xpumd-client: could not URL-decode firmware version %q: %v", version, err)
+		// Use original version string, just in case it got mangled by %15 hack above.
+		return strings.ReplaceAll(version, "+", " ")
+	}
+
+	return decoded
+}
+
 func xpumDevicesToAllocatableDevicesInfo(xpumDevice []*xpumapi.DeviceHealth, ignoreWarning bool) device.DevicesInfo {
 	devicesInfo := device.DevicesInfo{}
 	unhealthyThreshold := xpumapi.SeverityLevel_SEVERITY_LEVEL_WARNING
@@ -170,6 +191,11 @@ func xpumDevicesToAllocatableDevicesInfo(xpumDevice []*xpumapi.DeviceHealth, ign
 			deviceHealthStatus[health.Name] = healthValue
 		}
 
+		deviceFirmwares := make(map[string]string)
+		for _, firmware := range xpumDeviceInfo.GetFirmwares() {
+			deviceFirmwares[firmware.GetName()] = decodeFirmwareVersion(firmware.GetVersion())
+		}
+
 		model := xpumDeviceInfo.Pci.DeviceId
 		if len(model) == 4 {
 			model = "0x" + model
@@ -181,6 +207,7 @@ func xpumDevicesToAllocatableDevicesInfo(xpumDevice []*xpumapi.DeviceHealth, ign
 			Model:        model,
 			ModelName:    xpumDeviceInfo.Model,
 			HealthStatus: deviceHealthStatus,
+			Firmware:     deviceFirmwares,
 		}
 
 		klog.V(6).Infof("xpumd-client: device %s has memory info: %v", deviceInfo.UID, xpumDeviceInfo.Memory)
@@ -226,6 +253,14 @@ func (s *nodeState) applyDeviceUpdates(newDevicesInfo device.DevicesInfo) (bool,
 			needToPublish = true
 		}
 
+		// Firmware versions are exposed in the ResourceSlice, publish the new one
+		// whenever any of them changed, appeared or disappeared.
+		if !maps.Equal(foundDevice.Firmware, newDeviceInfo.Firmware) {
+			klog.Infof("Device %v firmware versions changed from %v to %v", deviceUID, foundDevice.Firmware, newDeviceInfo.Firmware)
+			foundDevice.Firmware = newDeviceInfo.Firmware
+			needToPublish = true
+		}
+
 		if needToUpdate := applyHealthStatus(foundDevice, newDeviceInfo); needToUpdate {
 			needToPublish = true
 		}
@@ -237,6 +272,9 @@ func (s *nodeState) applyDeviceUpdates(newDevicesInfo device.DevicesInfo) (bool,
 }
 
 func applyHealthStatus(foundDevice, newDeviceInfo *device.DeviceInfo) (needToPublish bool) {
+	if foundDevice.Health() == device.HealthUnknown && newDeviceInfo.Health() != device.HealthUnknown {
+		needToPublish = true
+	}
 
 	// Only overall foundDevice.Health() is exposed in the ResourceSlice Device, and not foundDevice.HealthStatus.
 	// Overall health is a logical AND of all HealthStatus elements. If any HealthStatus[X] changes - the new

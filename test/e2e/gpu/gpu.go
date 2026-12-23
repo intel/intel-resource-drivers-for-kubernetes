@@ -10,6 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -31,7 +32,10 @@ const (
 	gpuDeviceFakerKustomization   = "deployments/gpu/overlays/device-faker/kustomization.yaml"
 	gpuResourceClaimTemplateYaml  = "deployments/gpu/examples/resource-claim-template.yaml"
 	gpuSampleAppKustomizationYaml = "deployments/gpu/tests/gpu-sample-app/kustomization.yaml"
+	gpuImageEnvVar                = "GPU_IMAGE_TAG"
 )
+
+var gpuDriverImageRegexp = regexp.MustCompile(`(?m)^(\s*image:\s*)\S*intel-gpu-resource-driver\S*$`)
 
 var (
 	gpuDeviceClassYamlPath           string
@@ -74,8 +78,14 @@ func describeGpuDraDriver() {
 			e2ekubectl.RunKubectlOrDie(gpuNamespace, "apply", "-f", gpuDriverYamlPath)
 		}
 
-		_, _ = e2epod.WaitForPodsWithLabelRunningReady(ctx, f.ClientSet, gpuNamespace,
+		e2ekubectl.RunKubectlOrDie(gpuNamespace, "apply", "-f", driverYamlWithImage(gpuDriverYamlPath))
+		_, err := e2epod.WaitForPodsWithLabelRunningReady(ctx, f.ClientSet, gpuNamespace,
 			labels.Set{"app": "intel-gpu-resource-driver-kubelet-plugin"}.AsSelector(), 1 /* one replica */, 100*time.Second)
+		if err != nil {
+			framework.Failf("failed to wait for GPU driver pod: %v", err)
+			e2ekubectl.RunKubectlOrDie(gpuNamespace, "get", "pods")
+			e2ekubectl.RunKubectlOrDie(gpuNamespace, "describe", "daemonset", "intel-gpu-resource-driver-kubelet-plugin")
+		}
 		e2ekubectl.RunKubectlOrDie(gpuNamespace, "apply", "-f", gpuDeviceClassYamlPath)
 		e2ekubectl.RunKubectlOrDie(gpuNamespace, "apply", "-f", gpuResourceClaimTemplateYamlPath)
 		time.Sleep(10 * time.Second)
@@ -230,4 +240,34 @@ func describeGpuDraDriver() {
 			})
 		}
 	})
+}
+
+// driverYamlWithImage returns the path of the driver YAML to deploy. If GPU_IMAGE_TAG
+// is set, a temporary copy of the YAML with the driver image replaced is returned.
+func driverYamlWithImage(yamlPath string) string {
+	image := os.Getenv(gpuImageEnvVar)
+	if image == "" {
+		return yamlPath
+	}
+
+	content, err := os.ReadFile(yamlPath)
+	if err != nil {
+		framework.Failf("unable to read %q: %v", yamlPath, err)
+	}
+
+	if !gpuDriverImageRegexp.Match(content) {
+		framework.Failf("no GPU driver image found in %q", yamlPath)
+	}
+	content = gpuDriverImageRegexp.ReplaceAllFunc(content, func(line []byte) []byte {
+		prefix := gpuDriverImageRegexp.FindSubmatch(line)[1]
+		return append(append([]byte{}, prefix...), image...)
+	})
+
+	patchedPath := filepath.Join(ginkgo.GinkgoT().TempDir(), filepath.Base(yamlPath))
+	if err := os.WriteFile(patchedPath, content, 0o600); err != nil {
+		framework.Failf("unable to write %q: %v", patchedPath, err)
+	}
+
+	ginkgo.By("using GPU driver image " + image)
+	return patchedPath
 }

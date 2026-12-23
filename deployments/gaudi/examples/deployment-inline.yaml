@@ -34,13 +34,13 @@ spec:
       containers:
       - name: with-resource
         image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-        command: ["sh", "-c", "ls -la /dev/accel/ && sleep 300"]
+        command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/accel/ && sleep 5m & wait"]
         resources:
           claims:
           - name: resource
       - name: without-resource
         image: registry.k8s.io/e2e-test-images/busybox:1.29-2
-        command: ["sh", "-c", "ls -la /dev/ && sleep 300"]
+        command: ["sh", "-c", "trap exit SIGTERM; ls -la /dev/ && sleep 5m & wait"]
       resourceClaims:
       - name: resource
         resourceClaimTemplateName: two-gaudi3

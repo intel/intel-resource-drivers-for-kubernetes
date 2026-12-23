@@ -25,7 +25,7 @@ func DeduceCardAndRenderDNames(sysfsDeviceDir string) (string, string, error) {
 	drmDir := path.Join(sysfsDeviceDir, "drm")
 	drmFiles, err := os.ReadDir(drmDir)
 	if err != nil { // ignore this device
-		return "", "", fmt.Errorf("cannot read device folder %v: %v", drmDir, err)
+		return "", "", fmt.Errorf("cannot read device DRM dir: %v", err)
 	}
 
 	for _, drmFile := range drmFiles {
